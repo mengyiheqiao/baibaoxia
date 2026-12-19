@@ -14,7 +14,7 @@ body {
   --surface: rgba(255, 255, 255, .06);
   --frame: #8fb3ff;
   --frame-dark: #6f93e6;
-  --drawer: rgba(255, 255, 255, .07);
+  --drawer: rgba(16, 26, 72, .45);
   --drawer-edge: rgba(170, 190, 255, .22);
   --brass: #ffe9b8;
   --brass-hi: #fff6e0;
@@ -41,7 +41,7 @@ body.private-space {
   --page: #0c0720;
   --frame: #c4adff;
   --frame-dark: #a68af0;
-  --drawer: rgba(255, 255, 255, .045);
+  --drawer: rgba(20, 11, 48, .50);
   --drawer-edge: rgba(190, 170, 255, .22);
   --ink: #ece6ff;
   --muted: #b5a8dc;
@@ -66,6 +66,7 @@ html::before {
   width: 2600px; height: 2600px;
   left: calc(100vw - 220px - 1300px); top: calc(90px - 1300px);
   background: url(./images/sky-far.svg) center / 2600px 2600px no-repeat;
+  will-change: transform;
   animation: sky-spin 480s linear infinite;
 }
 /* 近处：星云、银河、闪烁的星星、流星 */
@@ -103,11 +104,11 @@ body.private-space::before {
 
 /* ================= 通用部件 ================= */
 .btn {
-  background: var(--glass); color: var(--ink);
+  background: rgba(16, 26, 72, .45); color: var(--ink);
   border: 1px solid var(--glass-edge); border-radius: 999px;
-  backdrop-filter: blur(8px);
   transition: background .2s, border-color .2s, box-shadow .2s;
 }
+body.private-space .btn { background: rgba(20, 11, 48, .50); }
 .btn:hover { background: var(--glass-hi); border-color: rgba(200, 215, 255, .45); box-shadow: 0 0 16px var(--glow); }
 .btn.primary { background: var(--star); color: var(--star-ink); border-color: var(--star); font-weight: 600; }
 .btn.primary:hover { background: #fff3d6; box-shadow: 0 0 20px rgba(255, 233, 184, .5); }
@@ -116,6 +117,7 @@ body.private-space .btn.primary:hover { background: #e6dcff; box-shadow: 0 0 20p
 .btn.danger { color: var(--lamp-err); }
 .link-btn, .md a { color: #b9cdff; }
 body.private-space .link-btn, body.private-space .md a { color: #d8c8ff; }
+.temp-banner .link-btn { color: var(--star); font-weight: 500; }
 .toast { background: rgba(20, 30, 80, .9); color: var(--ink); border: 1px solid var(--glass-edge); border-radius: 14px; backdrop-filter: blur(10px); box-shadow: 0 0 24px var(--glow); }
 body.private-space .toast { background: rgba(25, 12, 60, .92); }
 .scrim { background: rgba(3, 6, 25, .45); backdrop-filter: blur(2px); }
@@ -208,11 +210,13 @@ main { padding: 18px 40px 40px; }
 
 .drawer {
   min-height: 160px; border-radius: 20px;
-  background: linear-gradient(160deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .03));
+  background: linear-gradient(160deg, rgba(28, 42, 102, .52), rgba(14, 22, 62, .42));
   border: 1px solid var(--drawer-edge);
   box-shadow: none;
-  backdrop-filter: blur(12px);
   transition: transform .35s ease, box-shadow .35s ease, border-color .35s ease;
+}
+body.private-space .drawer {
+  background: linear-gradient(160deg, rgba(34, 18, 74, .56), rgba(16, 8, 40, .46));
 }
 .drawer:not(.add) { counter-increment: star; }
 .drawer:hover { transform: translateY(-4px); border-color: rgba(200, 215, 255, .55); box-shadow: 0 10px 30px rgba(5, 10, 40, .5), 0 0 26px var(--glow); }
@@ -366,7 +370,8 @@ body.private-space .md .quick h2 { color: #e6dcff; }
 
 /* ================= 搜索结果 ================= */
 #results h2 { font: 300 16px var(--serif); letter-spacing: .3em; color: #c9d4ff; }
-.hit, .hit-group { background: var(--glass); border: 1px solid var(--glass-edge); border-radius: 16px; backdrop-filter: blur(10px); margin-bottom: 10px; }
+.hit, .hit-group { background: rgba(16, 26, 72, .45); border: 1px solid var(--glass-edge); border-radius: 16px; margin-bottom: 10px; }
+body.private-space .hit, body.private-space .hit-group { background: rgba(20, 11, 48, .50); }
 .hit-group > .hit { margin: 0; border: 0; background: transparent; }
 .hit:hover, .hit.first, .hit-group.first, .hit-group:hover { background: var(--glass-hi); border-color: rgba(200, 215, 255, .5); box-shadow: 0 0 20px rgba(140, 170, 255, .25); }
 .hit kbd { border: 1px solid var(--glass-edge); color: var(--muted); background: transparent; }

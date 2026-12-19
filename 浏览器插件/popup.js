@@ -12,7 +12,9 @@ chrome.tabs.query({ active: true, currentWindow: true }, tabs => {
 async function go(selectionOnly) {
   $('#page').disabled = true;
   say('正在保存…（图片多的话要等一会儿）');
-  chrome.runtime.sendMessage({ type: 'clip', tabId: tab.id, selectionOnly }, r => {
+  const page = $('#clip-page').value || '';
+  const tags = $('#clip-tags').value.trim();
+  chrome.runtime.sendMessage({ type: 'clip', tabId: tab.id, selectionOnly, page, tags }, r => {
     $('#page').disabled = false;
     if (r && r.ok) say(`存好了："${r.id}"${r.imagesTotal ? `，图片 ${r.images}/${r.imagesTotal} 张` : ''}`, 'ok');
     else say((r && r.message) || '没存上', 'err');
@@ -42,6 +44,27 @@ $('#site').addEventListener('change', e => {
   });
 });
 
+chrome.storage.local.get({ port: 3456 }, v => {
+  $('#pair-port').value = v.port || 3456;
+});
+
+function loadPages() {
+  chrome.runtime.sendMessage({ type: 'pages' }, r => {
+    const sel = $('#clip-page');
+    const keep = sel.value;
+    sel.innerHTML = '<option value="">默认（有「剪藏」活页就放进去）</option>';
+    if (r && r.ok && Array.isArray(r.pages)) {
+      for (const p of r.pages) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name;
+        sel.appendChild(opt);
+      }
+      if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
+    }
+  });
+}
+
 // 配对
 function ping() {
   chrome.runtime.sendMessage({ type: 'ping' }, r => {
@@ -50,11 +73,17 @@ function ping() {
     $('#page').disabled = false;
     if (!r.paired) { st.textContent = '还没配对：把百宝匣设置里的"浏览器剪藏插件配对码"粘贴到下面。'; st.className = 'tip err'; $('#page').disabled = true; }
     else if (!r.genuine) { st.textContent = '配对码对不上（或连上的不是你自己的百宝匣），请重新粘贴。'; st.className = 'tip err'; $('#page').disabled = true; }
-    else { st.textContent = '已配对 ✓'; st.className = 'tip ok'; }
+    else { st.textContent = '已配对 ✓'; st.className = 'tip ok'; if ($('#msg').classList.contains('err')) say(''); loadPages(); }
   });
 }
 $('#pair-save').addEventListener('click', () => {
+  const portRaw = Number($('#pair-port').value || 3456);
+  const port = Number.isInteger(portRaw) && portRaw >= 1024 && portRaw <= 65535 ? portRaw : 3456;
   const k = $('#pair-key').value.trim().toLowerCase();
+  if (!k) {
+    chrome.storage.local.set({ port }, () => { $('#pair-port').value = port; ping(); });
+    return;
+  }
   if (!/^[a-f0-9]{64}$/.test(k)) { $('#pair-state').textContent = '这不像配对码：应该是 64 个字母和数字。'; $('#pair-state').className = 'tip err'; return; }
-  chrome.storage.local.set({ pairKey: k }, () => { $('#pair-key').value = ''; ping(); });
+  chrome.storage.local.set({ pairKey: k, port }, () => { $('#pair-key').value = ''; $('#pair-port').value = port; ping(); });
 });

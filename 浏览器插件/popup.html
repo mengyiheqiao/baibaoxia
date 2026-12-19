@@ -16,12 +16,18 @@
   .sw { display: flex; gap: 6px; align-items: center; font-size: 13px; margin: 4px 0; cursor: pointer; }
   .sw input { accent-color: #2f4a43; }
   .pair { border-top: 1px solid #cfd4cb; margin-top: 10px; padding-top: 6px; }
-  .pair input { width: 100%; box-sizing: border-box; padding: 6px; border: 1px solid #cfd4cb; border-radius: 6px; font: 12px monospace; }
+  .pair input { width: 100%; box-sizing: border-box; padding: 6px; border: 1px solid #cfd4cb; border-radius: 6px; font: 12px monospace; margin-top: 4px; }
+  .opts { display: grid; gap: 6px; margin-bottom: 8px; }
+  .opts select, .opts input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #cfd4cb; border-radius: 6px; font: 12.5px inherit; background: #fff; color: #1d2a27; }
 </style>
 </head>
 <body>
   <h1>存进百宝匣</h1>
   <div class="title" id="title"></div>
+  <div class="opts">
+    <select id="clip-page" aria-label="目标活页"><option value="">默认（有「剪藏」活页就放进去）</option></select>
+    <input id="clip-tags" type="text" placeholder="额外标签（可选，逗号隔开）" autocomplete="off">
+  </div>
   <button class="primary" id="page">存整篇文章</button>
   <div class="msg" id="msg"></div>
   <div class="how">只想存一段：在网页上<b>用鼠标选中文字</b>，选区右下角会冒出一个小图标，点一下就存好了。同一个网页存的几段会放进同一篇"摘录"。</div>
@@ -31,6 +37,7 @@
   <div class="pair">
     <div class="tip" id="pair-state"></div>
     <input id="pair-key" placeholder="粘贴配对码（百宝匣 设置 → 浏览器剪藏插件配对码）" spellcheck="false">
+    <input id="pair-port" type="number" min="1024" max="65535" placeholder="端口，默认 3456">
     <button id="pair-save">保存配对码</button>
   </div>
   <script src="popup.js"></script>

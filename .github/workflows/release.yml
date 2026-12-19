@@ -41,6 +41,9 @@ jobs:
       - name: 检查语法
         run: node scripts/check.js
 
+      - name: 运行测试
+        run: npm test
+
       - name: 装打包工具（不下载 Electron 本体）
         if: steps.ver.outputs.need == 'true'
         run: npm install --ignore-scripts --no-audit --no-fund

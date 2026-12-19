@@ -1,6 +1,15 @@
 // 百宝匣前端
 (function () {
-  const APP_VERSION = '0.20.2';
+  const APP_VERSION = '0.22.0';
+  function cmpVer(a, b) {
+    const pa = String(a || '').split(/[.-]/).map(n => parseInt(n, 10) || 0);
+    const pb = String(b || '').split(/[.-]/).map(n => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const d = (pa[i] || 0) - (pb[i] || 0);
+      if (d) return d > 0 ? 1 : -1;
+    }
+    return 0;
+  }
   const OLD_BACKEND = '百宝匣后台还是旧版本，新功能用不了。请关掉黑色窗口（任务管理器里的 node.exe 也结束掉），然后重新双击"启动百宝匣.bat"。';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -127,22 +136,27 @@
         <h2>${esc(title)}</h2>
         ${text ? `<p class="sub">${esc(text)}</p>` : ''}
         ${fields.map(f => `<label class="field"><span>${esc(f.label)}</span>
-          <input name="${esc(f.name)}" type="${f.type || 'text'}" value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" autocomplete="${f.type === 'password' ? 'off' : 'off'}"></label>`).join('')}
+          ${f.type === 'select'
+            ? `<select name="${esc(f.name)}">${(f.options || []).map(o => `<option value="${esc(o.value)}"${String(o.value) === String(f.value ?? '') ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`
+            : `<input name="${esc(f.name)}" type="${f.type || 'text'}" value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" autocomplete="off">`}</label>`).join('')}
         <div class="ask-err" role="alert" hidden></div>
         <div class="btn-row">
-          <button class="btn primary" value="ok">${esc(okText)}</button>
-          <button class="btn" value="cancel" formnovalidate>取消</button>
-          ${extra ? `<button class="btn ghost ${extra.danger ? 'danger' : ''}" value="extra" style="margin-left:auto">${esc(extra.label)}</button>` : ''}
+          <button class="btn primary" type="submit" value="ok">${esc(okText)}</button>
+          <button class="btn" type="button" data-dlg="cancel">取消</button>
+          ${extra ? `<button class="btn ghost ${extra.danger ? 'danger' : ''}" type="button" data-dlg="extra" style="margin-left:auto">${esc(extra.label)}</button>` : ''}
         </div></form>`;
       document.body.appendChild(dlg);
-      const done = v => { dlg.close(); dlg.remove(); resolve(v); };
+      const done = v => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
+      dlg.querySelector('[data-dlg="cancel"]').addEventListener('click', () => done(null));
+      const extraBtn = dlg.querySelector('[data-dlg="extra"]');
+      if (extraBtn) extraBtn.addEventListener('click', () => done({ _extra: true }));
+      dlg.querySelector('form').addEventListener('keydown', e => {
+        if (e.key === 'Enter' && e.isComposing) e.preventDefault();
+      });
       dlg.querySelector('form').addEventListener('submit', e => {
         e.preventDefault();
-        const which = e.submitter ? e.submitter.value : 'ok';
-        if (which === 'cancel') return done(null);
-        if (which === 'extra') return done({ _extra: true });
         const vals = {};
-        dlg.querySelectorAll('input[name]').forEach(i => { vals[i.name] = i.value; });
+        dlg.querySelectorAll('input[name], select[name]').forEach(i => { vals[i.name] = i.value; });
         done(vals);
       });
       dlg.addEventListener('cancel', e => { e.preventDefault(); done(null); });
@@ -185,9 +199,32 @@
   }
 
   function addDrawerHtml(section, empty) {
-    return `<div class="drawer add"><button class="face" type="button" data-add="${esc(section)}">
+    return `<div class="drawer add"><button class="face" type="button" data-add="${esc(section)}" aria-label="加一个工具">
         <span class="slip">加一个工具</span><span class="glyph" aria-hidden="true">＋</span>
         <span class="status-text">${empty ? (section ? '也可以把抽屉拖进来' : '柜子还是空的') : ''}</span></button></div>`;
+  }
+
+  function updateRunningPill() {
+    const pill = $('#running-pill');
+    if (!pill) return;
+    const running = visibleTools().filter(t => toolState(t) === 'running');
+    pill.hidden = !running.length;
+    if (running.length) pill.innerHTML = `<span class="run-dot" aria-hidden="true"></span>运行中（${running.length}）`;
+  }
+
+  function openRunningPanel() {
+    const running = visibleTools().filter(t => toolState(t) === 'running');
+    if (!running.length) { showPanel(`${panelHead('运行中的工具')}<p class="empty-note">现在没有正在运行的工具。</p>`); return; }
+    showPanel(`${panelHead('运行中的工具')}
+      <p class="sub">共 ${running.length} 个工具正在运行。</p>
+      <ul class="run-list">${running.map(t => `<li data-run-id="${esc(t.id)}">
+        <span class="run-dot" aria-hidden="true"></span>
+        <span class="r-name">${iconHtml(t.icon)} ${esc(t.name)}</span>
+        <button class="btn small" type="button" data-act="run-open" data-id="${esc(t.id)}">打开</button>
+        <button class="btn small ghost" type="button" data-act="run-info" data-id="${esc(t.id)}">详情</button>
+        <button class="btn small danger" type="button" data-act="run-stop" data-id="${esc(t.id)}">停止</button>
+      </li>`).join('')}</ul>
+      <div class="btn-row"><button class="btn danger" type="button" data-act="run-stop-all">全部停止</button></div>`);
   }
 
   function renderTools() {
@@ -222,6 +259,7 @@
       <div class="cabinet">${loose.map(drawerHtml).join('')}${addDrawerHtml('', !list.length)}</div>
     </section>`;
     box.innerHTML = html;
+    updateRunningPill();
     if (state.justAdded) {
       const d = box.querySelector(`.drawer[data-id="${CSS.escape(state.justAdded)}"]`);
       if (d) { d.classList.add('new'); d.scrollIntoView({ block: 'nearest' }); }
@@ -243,6 +281,7 @@
       if (el.textContent !== txt) el.textContent = txt;
     });
     // 收起的栏目里"几个运行中"也要更新
+    updateRunningPill();
     if (changed && !state.dragging) renderTools();
   }
 
@@ -517,12 +556,18 @@
   let statusTimer;
   async function refreshStatus() {
     clearTimeout(statusTimer);
+    const prevPanel = state.panelTool ? JSON.stringify(state.status[state.panelTool] || null) : '';
     const r = await api('/api/status');
     if (r.status) {
       state.status = Object.fromEntries(r.status.map(s => [s.id, s]));
       if (r.error !== undefined) state.toolsError = r.error;
       updateDrawerStates();
-      if (state.panelTool) renderPanel();
+      if (state.panelTool) {
+        const nextPanel = JSON.stringify(state.status[state.panelTool] || null);
+        const ae = document.activeElement;
+        const editingInPanel = ae && $('#panel').contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName);
+        if (nextPanel !== prevPanel && !editingInPanel) renderPanel();
+      }
     }
     if (state.view === 'tools' || state.panelTool) statusTimer = setTimeout(refreshStatus, 3000);
   }
@@ -611,7 +656,7 @@
           <li>按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> 让浏览器显示书签栏。</li>
           <li>用鼠标按住下面这个按钮，拖到书签栏上松手。</li>
         </ol>
-        <a class="bookmarklet" href="${esc(BOOKMARKLET)}" onclick="return false">${isImgIcon(t.icon) ? '' : esc(t.icon) + ' '}${esc(t.name)}</a>
+        <a class="bookmarklet" href="${esc(BOOKMARKLET)}">${isImgIcon(t.icon) ? '' : esc(t.icon) + ' '}${esc(t.name)}</a>
         <p>以后遇到不让复制、不让右键的网页，点一下书签栏上的这个按钮，页面顶部会提示"已解除复制限制"，然后就能正常复制了。</p>
         <p class="sub">少数网站把文字做成了图片，这种它解决不了。</p>`;
     } else {
@@ -707,7 +752,7 @@
       toast(r.ok ? '保存好了' : r.message);
       return done();
     }
-    if (act === 'cy-dl-open') return window.open(c.download, '_blank', 'noopener');
+    if (act === 'cy-dl-open') { if (/^https?:\/\//i.test(c.download || '')) window.open(c.download, '_blank', 'noopener'); return; }
     if (act === 'cy-kit-pick') return $('#cy-file').click();
     if (act === 'cy-kit-del') {
       if (!confirm('拿掉这个安装包？末影箱里的也会删掉。')) return;
@@ -767,7 +812,40 @@
     if (b.dataset.act === 'ck-deep') return runCheckupUI(true);
     if (/^ai-/.test(b.dataset.act)) return aiDraftAct(b.dataset.act);
     if (b.dataset.act === 'open-settings') return openSettings();
-    if (b.dataset.act === 'chat-clear') { state.chat = []; return openChat(); }
+    if (b.dataset.act === 'chat-clear') { state.chat = []; saveChatHistory(); return openChat(); }
+    if (b.dataset.act === 'run-open') return launchTool(b.dataset.id);
+    if (b.dataset.act === 'run-info') return openPanel(b.dataset.id);
+    if (b.dataset.act === 'run-stop') {
+      b.disabled = true;
+      const r = await api(`/api/tools/${encodeURIComponent(b.dataset.id)}/stop`, { method: 'POST' });
+      toast(r.ok ? '已停止' : (r.message || '没停下来'));
+      await refreshStatus();
+      return openRunningPanel();
+    }
+    if (b.dataset.act === 'run-stop-all') {
+      b.disabled = true;
+      const running = visibleTools().filter(t => toolState(t) === 'running');
+      for (const t of running) await api(`/api/tools/${encodeURIComponent(t.id)}/stop`, { method: 'POST' });
+      toast(`已发送停止指令（${running.length} 个）`);
+      await refreshStatus();
+      return openRunningPanel();
+    }
+    if (b.dataset.act === 'todo-toggle') {
+      const [nid, idxStr] = String(b.dataset.todo || '').split('::');
+      const idx = Number(idxStr);
+      if (!nid || !Number.isInteger(idx)) return;
+      b.disabled = true;
+      const r = await api(`/api/notes/${encodeURIComponent(nid)}/task`, { method: 'POST', json: { idx } });
+      if (!r.ok) { b.disabled = false; return toast(r.message || '没改成功'); }
+      const li = b.closest('li');
+      if (li) li.classList.toggle('is-done', !!r.done);
+      b.classList.toggle('done', !!r.done);
+      b.setAttribute('aria-checked', String(!!r.done));
+      b.disabled = false;
+      if (state.note && state.note.id === nid && !state.editing) { state.note.text = r.text; renderReader(); }
+      refreshTodoCount();
+      return;
+    }
     if (/^(bm|bn)-/.test(b.dataset.act)) return;
     const id = state.panelTool;
     const enc = encodeURIComponent(id);
@@ -862,6 +940,12 @@
     try { DESK = await window.baibaoDesktop.get(); } catch { DESK = null; return; }
     document.body.classList.add('desktop');
     window.baibaoDesktop.onCommand(async cmd => {
+      if (cmd === 'quicksearch') {
+        closePanel();
+        const q = $('#q');
+        if (q) { q.focus(); q.select(); }
+        return;
+      }
       if (cmd === 'private') return togglePrivate();
       if (cmd === 'boss') {
         // 老板键：在私密区里就马上锁上，下次打开看到的是普通区
@@ -883,6 +967,7 @@
       <strong>桌面版</strong>
       <p class="sub">这些快捷键在哪都能按，不用先点开百宝匣。点一下快捷键再按新的组合就能改。</p>
       ${row('呼出', '叫出 / 藏起百宝匣', '')}
+      ${row('快搜', '全局快搜', '呼出窗口并直接聚焦搜索框')}
       ${row('老板键', '老板键', '马上把百宝匣藏起来')}
       <div class="field" style="margin-top:12px"><span>点窗口右上角的 × 时</span>
         <label class="check"><input type="radio" name="close-mode" value="tray" ${DESK.closeMode !== 'quit' ? 'checked' : ''}> 藏到右下角托盘，继续运行（推荐）</label>
@@ -1010,7 +1095,7 @@
       ${st.clipKey ? `<section class="setting">
         <strong>浏览器剪藏插件配对码</strong>
         <p class="sub">第一次用剪藏插件时，点浏览器右上角的插件图标，把这串配对码粘贴进去。有了它，插件只会把网页存进你自己的百宝匣；同一台电脑上的其他账户拿不到它。不要发给别人。</p>
-        <input id="clip-key" value="${esc(st.clipKey)}" readonly spellcheck="false" onfocus="this.select()" style="width:100%;font-family:monospace">
+        <input id="clip-key" value="${esc(st.clipKey)}" readonly spellcheck="false" style="width:100%;font-family:monospace">
       </section>` : ''}
 
       <section class="setting" id="ai-setting">
@@ -1020,6 +1105,8 @@
           <span class="sub" style="align-self:center">快速填好：</span>
           <button class="btn small" data-act="cfg-ai-preset" data-url="https://api.deepseek.com" data-model="deepseek-chat">DeepSeek</button>
           <button class="btn small" data-act="cfg-ai-preset" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-plus">通义千问</button>
+          <button class="btn small" data-act="cfg-ai-preset" data-url="https://api.siliconflow.cn/v1" data-model="Qwen/Qwen2.5-72B-Instruct">硅基流动</button>
+          <button class="btn small" data-act="cfg-ai-preset" data-url="http://127.0.0.1:11434/v1" data-model="qwen2.5:7b" data-key="ollama">本地 Ollama</button>
         </div>
         <label class="field"><span>接口地址</span><input id="ai-url" value="${esc(st.ai.baseUrl)}" placeholder="https://api.deepseek.com" spellcheck="false"></label>
         <label class="field"><span>模型</span><input id="ai-model" value="${esc(st.ai.model)}" placeholder="deepseek-chat" spellcheck="false"></label>
@@ -1147,8 +1234,13 @@
     if (act === 'cfg-ai-preset') {
       $('#ai-url').value = btn.dataset.url;
       $('#ai-model').value = btn.dataset.model;
-      $('#ai-key').focus();
-      toast('地址和模型填好了，再填上你的密钥');
+      if (btn.dataset.key && !$('#ai-key').value.trim()) {
+        $('#ai-key').value = btn.dataset.key;
+        toast('已填好本地 Ollama 地址、模型和占位密钥，点保存即可');
+      } else {
+        $('#ai-key').focus();
+        toast('地址和模型填好了，再填上你的密钥');
+      }
       return;
     }
     if (act === 'cfg-ai-save' || act === 'cfg-ai-test') {
@@ -1426,13 +1518,13 @@
     hideSelBar();
     paintHighlights(doc);
     if (r.scrollTo) {
-      const m = doc.querySelector(`mark.hl[data-hl="${r.scrollTo}"]`);
+      const m = doc.querySelector(`mark.hl[data-hl="${CSS.escape(String(r.scrollTo))}"]`);
       r.scrollTo = null;
       if (m) { m.scrollIntoView({ block: 'center' }); r.ratio = null; }
     }
     // 高亮搜索词，滚到第一处
     if (r.word) {
-      const hit = markWord(doc, r.word);
+      const hit = markEpubWord(doc, r.word);
       r.word = '';
       if (hit) { hit.scrollIntoView({ block: 'center' }); r.ratio = null; }
     }
@@ -1451,16 +1543,18 @@
         saveReadPos();
       }, 300);
     });
-    // 书里的链接：章节间跳转留在阅读器里，外部网址开新标签
+    // 书里的链接：章节间跳转留在阅读器里，外部网址开新标签，其余不让 iframe 跳走
     doc.addEventListener('click', e => {
       const a = e.target.closest && e.target.closest('a[href]');
       if (!a) return;
-      const href = a.getAttribute('href');
+      const href = String(a.getAttribute('href') || '').trim();
+      if (!href || href.startsWith('#')) return;
       if (/^https?:/i.test(href)) { e.preventDefault(); window.open(href, '_blank', 'noopener'); return; }
-      const url = new URL(a.href);
-      const prefix = `/书/${state.space}/${encodeURIComponent(r.name)}/`;
-      if (!url.pathname.startsWith(prefix)) return;
       e.preventDefault();
+      let url;
+      try { url = new URL(a.href); } catch { return; }
+      const prefix = `/书/${state.space}/${encodeURIComponent(r.name)}/`;
+      if (url.origin !== location.origin || !url.pathname.startsWith(prefix)) return;
       const inner = decodeURIComponent(url.pathname.slice(prefix.length));
       const i = r.info.chapters.findIndex(c => c.href === inner);
       if (i >= 0 && i !== r.chapter) { r.chapter = i; r.ratio = 0; showChapter(); }
@@ -1469,7 +1563,7 @@
     doc.addEventListener('keydown', readerKeys);
   });
 
-  function markWord(doc, word) {
+  function markEpubWord(doc, word) {
     const w = word.toLowerCase();
     const walker = doc.createTreeWalker(doc.body || doc.documentElement, NodeFilter.SHOW_TEXT);
     let first = null, n;
@@ -1923,6 +2017,36 @@
     clearTimeout(state.indexTimer);
     if (state.files.some(f => f.indexed === 'pending') && state.view === 'memory') state.indexTimer = setTimeout(loadNotes, 4000);
     renderShelf();
+    refreshTodoCount();
+  }
+
+  async function refreshTodoCount() {
+    const btn = $('#open-todos');
+    if (!btn) return;
+    const r = await api('/api/todos');
+    if (!r || !Array.isArray(r.items)) return;
+    btn.textContent = r.items.length ? `待办（${r.items.length}）` : '待办';
+  }
+
+  async function openTodosPanel() {
+    showPanel(`${panelHead('未完成待办')}<p class="sub">读取中…</p>`);
+    const r = await api('/api/todos');
+    const items = (r && r.items) || [];
+    if (!items.length) {
+      showPanel(`${panelHead('未完成待办')}<p class="empty-note">所有说明里都没有未完成的待办（在说明里写 <code>- [ ] 要做的事</code> 就会出现在这里）。</p>`);
+      return;
+    }
+    const groups = new Map();
+    for (const it of items) {
+      if (!groups.has(it.id)) groups.set(it.id, { title: it.title, page: it.page, list: [] });
+      groups.get(it.id).list.push(it);
+    }
+    let html = `${panelHead('未完成待办')}<p class="sub">共 ${items.length} 条，点左边的方框直接勾掉。</p>`;
+    for (const [id, g] of groups) {
+      html += `<section class="todo-group"><h3><button class="link-btn" type="button" data-open-note="${esc(id)}">${esc(g.title)}</button>${g.page ? ` <small class="sub">${esc(g.page)}</small>` : ''}</h3>
+        <ul class="todo-list">${g.list.map(it => `<li><button type="button" class="box" data-act="todo-toggle" data-todo="${esc(id + '::' + it.idx)}" role="checkbox" aria-checked="false" aria-label="标记完成"></button><span>${esc(it.text)}</span></li>`).join('')}</ul></section>`;
+    }
+    showPanel(html);
   }
 
   function renderShelf() {
@@ -1971,13 +2095,26 @@
       </li>`).join(''));
   }
 
+  const cloudPullTimers = new Map();
   $('#file-list').addEventListener('click', async e => {
     const cp = e.target.closest('[data-cloud-pull]');
     if (cp) {
       cp.disabled = true;
-      const r = await api(state.space === 'private' ? '/api/box/private/pull' : '/api/box/pull', { method: 'POST', json: { key: cp.dataset.cloudPull } });
+      const key = cp.dataset.cloudPull;
+      const r = await api(state.space === 'private' ? '/api/box/private/pull' : '/api/box/pull', { method: 'POST', json: { key } });
       toast(r.ok ? '正在从末影箱拿下来，好了会出现在资料里' : r.message, 4000);
-      if (r.ok) { let n = 0; const t = setInterval(() => { loadNotes(); if (++n > 20 || !(state.cloudFiles || []).some(f => f.key === cp.dataset.cloudPull)) clearInterval(t); }, 3000); }
+      if (r.ok) {
+        if (cloudPullTimers.has(key)) clearInterval(cloudPullTimers.get(key));
+        let n = 0;
+        const t = setInterval(() => {
+          loadNotes();
+          if (++n > 20 || !(state.cloudFiles || []).some(f => f.key === key)) {
+            clearInterval(t);
+            if (cloudPullTimers.get(key) === t) cloudPullTimers.delete(key);
+          }
+        }, 3000);
+        cloudPullTimers.set(key, t);
+      }
       return;
     }
     const open = e.target.closest('[data-open]');
@@ -2539,6 +2676,7 @@
       <div class="reader-head doc-head">${fileGlyph(d.name)}<h1>${esc(d.name)}</h1>
         <button class="btn" data-doc="open" title="用电脑上的 Word / Excel / WPS 打开">用系统软件打开</button>
         <button class="btn ghost" data-doc="note" title="把内容转成一篇可以编辑的说明，原文件还留着">变成可编辑的说明</button>
+        ${state.space === 'main' ? '<button class="btn ghost" data-doc="ask-this">问这篇</button>' : ''}
         ${state.space === 'main' && f && f.indexed === 'done' ? '<button class="btn ghost" data-doc="ai">AI 提炼</button>' : ''}</div>
       <div class="meta">${label}${d.size ? ' · ' + fmtSize(d.size) : ''}${pagePickerHtml('file', d.name)}</div>
       ${d.loading ? '<p class="empty-note">正在打开…</p>' : d.error ? `<div class="err">${esc(d.error)}</div>` : `<div class="md office office-${kind}">${d.html}</div>`}`;
@@ -2547,7 +2685,7 @@
     const o = d.opts || {};
     let target = null;
     if (o.word) {
-      const marks = markWord(doc, o.word);
+      const marks = markOfficeWord(doc, o.word);
       if (marks.length) target = marks[0];
     }
     if (o.para !== null && o.para !== undefined && kind === 'docx') target = doc.querySelector('#p' + o.para) || target;
@@ -2560,7 +2698,7 @@
   }
 
   // 在文档里把搜的词标黄
-  function markWord(root, word) {
+  function markOfficeWord(root, word) {
     const w = String(word || '').trim().toLowerCase();
     if (!w) return [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -2595,6 +2733,7 @@
       toast(r.ok ? '已经让电脑用默认软件打开了' : (r.message || '没打开'));
     }
     if (b.dataset.doc === 'ai') aiSummarize('file', name, 'cheatsheet');
+    if (b.dataset.doc === 'ask-this') return openChat(`请先读一下资料《${name}》，`);
     if (b.dataset.doc === 'note') {
       b.disabled = true;
       const r = await api('/api/office/to-note', { method: 'POST', json: { name } });
@@ -2770,7 +2909,7 @@
     } finally { if (btn) btn.disabled = false; }
   }
 
-  async function openNote(id, { edit = false } = {}) {
+  async function openNote(id, { edit = false, atEnd = false } = {}) {
     if (state.editing && !confirmLeave()) return;
     const r = await api(`/api/notes/${encodeURIComponent(id)}?view=1`);
     if (r.error) {
@@ -2780,6 +2919,7 @@
       state.note = r;
     }
     state.editing = edit && !!state.note;
+    state.editAtEnd = atEnd;
     state.doc = null;
     setView('memory');
     renderReader();
@@ -2819,21 +2959,29 @@
     return div;
   }
 
+  const draftKey = id => `bb-draft:${state.space}:${id}`;
+  function getDraft(id) { try { return localStorage.getItem(draftKey(id)); } catch { return null; } }
+  function setDraft(id, text) { try { localStorage.setItem(draftKey(id), text); } catch {} }
+  function clearDraft(id) { try { localStorage.removeItem(draftKey(id)); } catch {} }
+
   function renderReader() {
     const box = $('#reader');
     renderShelf();
     const n = state.note;
     if (!n && state.doc) return renderDoc();
     if (!n) {
-      box.innerHTML = '<div class="empty"><p>左边选一篇说明来看，或者新建一篇。</p></div>';
+      box.innerHTML = '<div class="empty"><p>左边选一篇说明来看，或者 <button class="link-btn" type="button" data-act="new-note">新建一篇说明</button>。</p></div>';
       return;
     }
     if (state.editing) {
+      const savedDraft = getDraft(n.id);
+      const hasDraft = savedDraft !== null && savedDraft !== n.text;
       box.innerHTML = `
         <div class="reader-head"><h1>编辑：${esc(n.title)}</h1>
           <button class="btn" data-act="cancel">取消</button>
           <button class="btn primary" data-act="save">保存</button></div>
         <p class="edit-tip">第一行"# "后面是标题，"标签:"后面写几个词（用逗号隔开）。"## 速查"下面写最关键的几步。截图可以直接粘贴进来。按 Ctrl+S 保存。</p>
+        ${hasDraft ? '<div class="draft-banner" id="draft-banner"><span>检测到上次未保存的草稿。</span><button class="btn small primary" type="button" data-act="draft-restore">恢复草稿</button><button class="btn small ghost" type="button" data-act="draft-discard">丢弃</button></div>' : ''}
         <div class="editor">
           <textarea id="editor" spellcheck="false"></textarea>
           <div class="preview"></div>
@@ -2842,23 +2990,47 @@
       ta.value = n.text;
       const prev = box.querySelector('.preview');
       const update = () => { prev.innerHTML = ''; prev.appendChild(renderMd(ta.value)); };
-      let tm;
-      ta.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(update, 200); });
+      let tm, dtm;
+      ta.addEventListener('input', () => {
+        clearTimeout(tm); tm = setTimeout(update, 200);
+        clearTimeout(dtm); dtm = setTimeout(() => {
+          if (!state.note || state.note.id !== n.id) return;
+          if (ta.value === n.text) clearDraft(n.id);
+          else setDraft(n.id, ta.value);
+        }, 500);
+      });
       ta.addEventListener('paste', onPasteImage);
       update();
       ta.focus();
-      ta.setSelectionRange(0, 0);
-      ta.scrollTop = 0;
+      const pos = state.editAtEnd ? ta.value.length : 0;
+      state.editAtEnd = false;
+      ta.setSelectionRange(pos, pos);
+      ta.scrollTop = pos ? ta.scrollHeight : 0;
       return;
     }
     box.innerHTML = `
       <div class="reader-head"><h1>${esc(n.title)}</h1>
         <button class="btn" data-act="edit">编辑</button>
+        ${state.space === 'main' ? '<button class="btn ghost" data-act="ask-this">问这篇</button>' : ''}
         ${state.space === 'main' ? '<button class="btn ghost" data-act="ai-tidy" title="让 AI 把这篇整理成清楚的步骤">AI 整理</button>' : ''}
         <button class="btn ghost danger" data-act="delete">删除</button></div>
-      ${n.tags.length ? `<div class="tags">${n.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}
+      ${n.tags.length ? `<div class="tags">${n.tags.map(t => `<button type="button" class="tag" data-filter-tag="${esc(t)}" title="按标签筛选">${esc(t)}</button>`).join('')}</div>` : ''}
       <div class="meta">最后修改 ${fmtDate(n.updated)}${pagePickerHtml('note', n.id)}</div>`;
-    box.appendChild(renderMd(n.text));
+    const mdEl = renderMd(n.text);
+    const headings = [...mdEl.querySelectorAll('h2, h3')].filter(h => !h.closest('.quick'));
+    if (headings.length >= 3) {
+      const toc = document.createElement('details');
+      toc.className = 'note-toc';
+      toc.innerHTML = `<summary>目录（${headings.length} 节）</summary><ul class="toc-list">${headings.map((h, i) => {
+        h.id = 'nh-' + i;
+        return `<li><button type="button" class="toc-lv${h.tagName === 'H3' ? '3' : '2'}" data-toc-to="nh-${i}">${esc(h.textContent)}</button></li>`;
+      }).join('')}</ul>`;
+      box.appendChild(toc);
+    }
+    box.appendChild(mdEl);
+    if (Array.isArray(n.backlinks) && n.backlinks.length) {
+      box.insertAdjacentHTML('beforeend', `<section class="backlinks"><h3>提到这篇的说明（${n.backlinks.length}）</h3><div class="chips">${n.backlinks.map(b => `<button type="button" data-wikilink="${esc(b.id)}">${esc(b.title)}</button>`).join('')}</div></section>`);
+    }
   }
 
   function confirmLeave() {
@@ -2870,8 +3042,10 @@
   async function saveNote() {
     const ta = $('#editor');
     if (!ta || !state.note) return;
-    const r = await api(`/api/notes/${encodeURIComponent(state.note.id)}`, { method: 'PUT', json: { text: ta.value } });
+    const oldId = state.note.id;
+    const r = await api(`/api/notes/${encodeURIComponent(oldId)}`, { method: 'PUT', json: { text: ta.value } });
     if (!r.ok) return toast(r.message || r.error || '保存失败');
+    clearDraft(oldId);
     state.editing = false;
     toast('已保存');
     await loadNotes();
@@ -2882,6 +3056,31 @@
   }
 
   $('#reader').addEventListener('click', async e => {
+    const wl = e.target.closest('[data-wikilink]');
+    if (wl) { e.preventDefault(); return openNote(wl.dataset.wikilink); }
+    const ft = e.target.closest('[data-filter-tag]');
+    if (ft) { $('#q').value = `tag:${ft.dataset.filterTag}`; return runSearch(); }
+    const tocTo = e.target.closest('[data-toc-to]');
+    if (tocTo) {
+      const target = document.getElementById(tocTo.dataset.tocTo);
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    const taskBtn = e.target.closest('.md .box[data-task-idx]');
+    if (taskBtn && !state.editing && state.note && !taskBtn.closest('.preview')) {
+      const idx = Number(taskBtn.dataset.taskIdx);
+      taskBtn.disabled = true;
+      const r = await api(`/api/notes/${encodeURIComponent(state.note.id)}/task`, { method: 'POST', json: { idx } });
+      taskBtn.disabled = false;
+      if (!r.ok) return toast(r.message || '没改成功');
+      state.note.text = r.text;
+      state.note.updated = r.updated || state.note.updated;
+      taskBtn.classList.toggle('done', !!r.done);
+      taskBtn.setAttribute('aria-checked', String(!!r.done));
+      taskBtn.setAttribute('aria-label', r.done ? '已完成' : '未完成');
+      refreshTodoCount();
+      return;
+    }
     const copy = e.target.closest('.copy');
     if (copy) {
       const code = copy.parentElement.querySelector('code').textContent;
@@ -2892,12 +3091,33 @@
     }
     const b = e.target.closest('[data-act]');
     if (!b) return;
+    if (b.dataset.act === 'new-note') return createNewNote();
+    if (b.dataset.act === 'ask-this' && state.note) return openChat(`请先读一下说明《${state.note.title}》，`);
+    if (b.dataset.act === 'draft-restore' && state.note) {
+      const d = getDraft(state.note.id);
+      const ta = $('#editor');
+      if (ta && d !== null) { ta.value = d; ta.dispatchEvent(new Event('input')); }
+      const bn = $('#draft-banner'); if (bn) bn.remove();
+      return;
+    }
+    if (b.dataset.act === 'draft-discard' && state.note) {
+      clearDraft(state.note.id);
+      const bn = $('#draft-banner'); if (bn) bn.remove();
+      return;
+    }
     if (b.dataset.act === 'edit') { state.editing = true; renderReader(); }
     if (b.dataset.act === 'ai-tidy') aiSummarize('note', state.note.id, 'tidy');
-    if (b.dataset.act === 'cancel') { if (confirmLeave()) { state.editing = false; renderReader(); } }
+    if (b.dataset.act === 'cancel') {
+      if (confirmLeave()) {
+        if (state.note) clearDraft(state.note.id);
+        state.editing = false;
+        renderReader();
+      }
+    }
     if (b.dataset.act === 'save') saveNote();
     if (b.dataset.act === 'delete') {
       if (!confirm(`删除"${state.note.title}"？它会被移到记忆区文件夹里的 .回收站，需要时还能找回来。`)) return;
+      clearDraft(state.note.id);
       await api(`/api/notes/${encodeURIComponent(state.note.id)}`, { method: 'DELETE' });
       toast('已移到回收站');
       state.note = null;
@@ -2906,17 +3126,34 @@
     }
   });
 
-  $('#new-note').addEventListener('click', async () => {
+  async function createNewNote() {
     if (state.editing && !confirmLeave()) return;
-    const v = await ask({ title: '新建说明', fields: [{ name: 'title', label: '标题', placeholder: '比如：博客怎么发文章' }], okText: '新建' });
+    const v = await ask({
+      title: '新建说明',
+      fields: [
+        { name: 'title', label: '标题', placeholder: '比如：博客怎么发文章' },
+        { name: 'tpl', label: '初始内容', type: 'select', value: 'blank', options: [
+          { value: 'blank', label: '空白说明（直接写）' },
+          { value: 'guide', label: '速查模板（含「速查」「详细」两节）' },
+        ] },
+      ],
+      okText: '新建',
+    });
     if (!v) return;
-    const title = v.title;
-    const r = await api('/api/new-note', { method: 'POST', json: { title, page: openPageId() } });
+    const pageId = openPageId();
+    const r = await api('/api/new-note', { method: 'POST', json: { title: v.title, tpl: v.tpl || 'blank', page: pageId } });
     if (!r.ok) return toast(r.message || '没建成');
+    const pg = pageId && (state.pages || []).find(p => p.id === pageId);
+    toast(pg ? `已新建"${r.id}"并放进"${pg.name}"` : `已新建"${r.id}"`);
     state.editing = false;
     await loadNotes();
-    openNote(r.id, { edit: true });
-  });
+    openNote(r.id, { edit: true, atEnd: true });
+  }
+  $('#new-note').addEventListener('click', createNewNote);
+  const todosBtn = $('#open-todos');
+  if (todosBtn) todosBtn.addEventListener('click', openTodosPanel);
+  const runPill = $('#running-pill');
+  if (runPill) runPill.addEventListener('click', openRunningPanel);
 
   $('#open-mem-folder').addEventListener('click', () => api('/api/open-memory-folder', { method: 'POST' }));
 
@@ -3025,18 +3262,109 @@
 
   let searchSeq = 0;
   let firstHit = null;
+  let lastSearchQ = '';
+  let lastSearchData = null;
+
+  function renderSearchHits(tab) {
+    if (!lastSearchData) return;
+    const { q, words, tools, notes, byName, byContent, annots, pocket, pending } = lastSearchData;
+    const cats = [
+      ['all', '全部', tools.length + notes.length + byName.length + byContent.length + annots.length + pocket.length],
+      ['tools', '工具', tools.length],
+      ['notes', '说明', notes.length],
+      ['files', '资料', byName.length + byContent.length],
+      ['annots', '批注', annots.length],
+      ['pocket', '口袋', pocket.length],
+    ].filter((c, i) => i === 0 || c[2] > 0);
+    if (!cats.some(c => c[0] === tab)) tab = 'all';
+    state.searchTab = tab;
+    const show = k => tab === 'all' || tab === k;
+    let html = cats.length > 2 ? `<div class="search-filters">${cats.map(([k, lbl, cnt]) =>
+      `<button type="button" class="${tab === k ? 'on' : ''}" data-search-tab="${k}">${lbl} ${cnt}</button>`).join('')}</div>` : '';
+    let first = true;
+    const mark = () => { const c = first ? ' active' : ''; first = false; return c; };
+    if (show('tools') && tools.length) {
+      html += '<h2>工具</h2>' + tools.map(t => {
+        const c = mark();
+        return `<button class="hit${c}" data-tool="${esc(t.id)}"><span class="g">${iconHtml(t.icon)}</span>
+          <span><span class="t">${esc(t.name)}</span><br><span class="s">${esc(t.desc || t.typeLabel)}</span></span>${c ? '<kbd>回车打开</kbd>' : ''}</button>`;
+      }).join('');
+    }
+    if (show('notes') && notes.length) {
+      html += '<h2>说明</h2>' + notes.map(n => {
+        const c = mark();
+        return `<button class="hit${c}" data-note="${esc(n.id)}"><span class="g">📄</span>
+          <span><span class="t">${esc(n.title)}</span><br><span class="s">${esc(n.snippet || n.tags.join('、'))}</span></span>${c ? '<kbd>回车打开</kbd>' : ''}</button>`;
+      }).join('');
+    }
+    if (show('files') && byName.length) {
+      html += '<h2>资料 · 文件名里有</h2>' + byName.map(f => {
+        const c = mark();
+        return `<button class="hit${c}" data-file="${esc(f.name)}"><span class="g">${fileGlyph(f.name)}</span>
+          <span><span class="t">${highlight(f.name, words)}</span><br><span class="s">${fmtSize(f.size)}</span></span>${c ? '<kbd>回车打开</kbd>' : ''}</button>`;
+      }).join('');
+    }
+    if (show('annots') && annots.length) {
+      html += '<h2>批注里有</h2>' + annots.map(a => {
+        const c = mark();
+        return `<button class="hit${c}" data-pdf-note="${esc(a.id)}" data-file="${esc(a.file)}" data-page="${a.page}"><span class="g"><i class="hl-dot c-${esc(a.color)}"></i></span>
+          <span><span class="s">${esc(a.file)} · 第 ${a.page} 页</span><br><span class="t">${a.note ? highlight(a.note.slice(0, 160), words) : highlight(a.text, words)}</span>${a.note && a.text ? `<br><span class="s">划的是：${highlight(a.text.slice(0, 80), words)}</span>` : ''}</span>${c ? '<kbd>回车打开</kbd>' : ''}</button>`;
+      }).join('');
+    }
+    if (show('files') && byContent.length) {
+      html += '<h2>资料 · 文件内容里有</h2>' + byContent.map(f => {
+        const c = mark();
+        const more = f.total > f.hits.length ? `<span class="s">还有 ${f.total - f.hits.length} 处</span>` : '';
+        return `<div class="hit-group">
+          <button class="hit${c}" data-file="${esc(f.name)}" data-page="${f.hits[0].page || ''}" data-chapter="${f.hits[0].chapter ?? ''}" data-para="${f.hits[0].para ?? ''}" data-sheet="${f.hits[0].sheet ?? ''}" data-word="${esc(words[0] || '')}">
+            <span class="g">${fileGlyph(f.name)}</span>
+            <span><span class="t">${esc(f.name)}</span><br><span class="s">${f.total} 处</span></span>${c ? '<kbd>回车打开</kbd>' : ''}</button>
+          <ul class="spots">${f.hits.map(h => `<li><button data-file="${esc(f.name)}" data-page="${h.page || ''}" data-chapter="${h.chapter ?? ''}" data-para="${h.para ?? ''}" data-sheet="${h.sheet ?? ''}" data-word="${esc(words[0] || '')}">
+            <b>${esc(h.label || '')}</b> ${highlight(h.snippet, words)}</button></li>`).join('')}${more ? `<li>${more}</li>` : ''}</ul>
+        </div>`;
+      }).join('');
+    }
+    if (show('pocket') && pocket.length) {
+      html += '<h2>随身口袋</h2>' + pocket.map(it => {
+        const c = mark();
+        const cloud = it.sync === 'cloud' || it.sync === 'pulling';
+        return `<button class="hit${c}" data-pocket-name="${esc(it.name)}" data-pocket-cloud="${cloud ? '1' : ''}"><span class="g">${cloud ? '☁' : fileGlyph(it.name)}</span>
+          <span><span class="t">${highlight(it.name, words)}</span><br><span class="s">${fmtSize(it.size)}${cloud ? ' · 在末影箱里' : ''}</span></span>${c ? '<kbd>回车打开</kbd>' : ''}</button>`;
+      }).join('');
+    }
+    if (pending) html += `<p class="sub">还有 ${pending} 个文件正在读取文字，过一会儿再搜就能搜到里面的内容。</p>`;
+    state.searchIdx = 0;
+    $('#results').innerHTML = html || `<p style="color:var(--muted)">没找到"${esc(q)}"。换个词试试，或者去记忆区新建一篇说明。</p>${pending ? `<p class="sub">还有 ${pending} 个文件正在读取文字，过一会儿再搜就能搜到里面的内容。</p>` : ''}`;
+  }
+
+  function moveSearchActive(delta) {
+    const hits = [...document.querySelectorAll('#results .hit')];
+    if (!hits.length) return;
+    let idx = hits.findIndex(el => el.classList.contains('active'));
+    if (idx < 0) idx = 0;
+    else idx = (idx + delta + hits.length) % hits.length;
+    hits.forEach((el, i) => el.classList.toggle('active', i === idx));
+    state.searchIdx = idx;
+    hits[idx].scrollIntoView({ block: 'nearest' });
+  }
+
   async function runSearch() {
     const q = $('#q').value.trim();
     if (!q) {
       firstHit = null;
+      lastSearchData = null;
+      lastSearchQ = '';
       setView(state.lastView || 'tools');
       return;
     }
+    if (q !== lastSearchQ) { state.searchTab = 'all'; lastSearchQ = q; }
     if (state.view !== 'search') state.lastView = state.view;
     setView('search', { push: false });
     const seq = ++searchSeq;
-    const words = q.toLowerCase().split(/\s+/);
-    const tools = visibleTools().filter(t => {
+    const rawTokens = q.split(/\s+/).filter(Boolean);
+    const words = rawTokens.filter(t => !/^(?:tag|标签)[:：]/i.test(t)).map(t => t.toLowerCase());
+    const tagOnly = words.length === 0 && rawTokens.length > 0;
+    const tools = tagOnly ? [] : visibleTools().filter(t => {
       const hay = [t.name, t.desc, t.typeLabel, t.note].join(' ').toLowerCase();
       return words.every(w => hay.includes(w));
     });
@@ -3046,70 +3374,36 @@
     const fr = r.files || {};
     const byName = fr.byName || [];
     const byContent = fr.byContent || [];
-    firstHit = tools[0] || notes[0] || byName[0] || (r.annots || [])[0] || byContent[0] || null;
-    recordSearch(q, tools.length + notes.length + byName.length + byContent.length + (r.annots || []).length);
-    let first = true;
-    const mark = () => { const c = first ? ' first' : ''; first = false; return c; };
-    let html = '';
-    if (tools.length) {
-      html += '<h2>工具</h2>' + tools.map(t => {
-        const c = mark();
-        return `<button class="hit${c}" data-tool="${esc(t.id)}"><span class="g">${iconHtml(t.icon)}</span>
-          <span><span class="t">${esc(t.name)}</span><br><span class="s">${esc(t.desc || t.typeLabel)}</span></span>${c ? '<kbd>回车打开</kbd>' : ''}</button>`;
-      }).join('');
-    }
-    if (notes.length) {
-      html += '<h2>说明</h2>' + notes.map(n => {
-        const c = mark();
-        return `<button class="hit${c}" data-note="${esc(n.id)}"><span class="g">📄</span>
-          <span><span class="t">${esc(n.title)}</span><br><span class="s">${esc(n.snippet || n.tags.join('、'))}</span></span>${c ? '<kbd>回车打开</kbd>' : ''}</button>`;
-      }).join('');
-    }
-    if (byName.length) {
-      html += '<h2>资料 · 文件名里有</h2>' + byName.map(f => {
-        const c = mark();
-        return `<button class="hit${c}" data-file="${esc(f.name)}"><span class="g">${fileGlyph(f.name)}</span>
-          <span><span class="t">${highlight(f.name, words)}</span><br><span class="s">${fmtSize(f.size)}</span></span>${c ? '<kbd>回车打开</kbd>' : ''}</button>`;
-      }).join('');
-    }
     const annots = r.annots || [];
-    if (annots.length) {
-      html += '<h2>批注里有</h2>' + annots.map(a => {
-        const c = mark();
-        return `<button class="hit${c}" data-pdf-note="${esc(a.id)}" data-file="${esc(a.file)}" data-page="${a.page}"><span class="g"><i class="hl-dot c-${esc(a.color)}"></i></span>
-          <span><span class="s">${esc(a.file)} · 第 ${a.page} 页</span><br><span class="t">${a.note ? highlight(a.note.slice(0, 160), words) : highlight(a.text, words)}</span>${a.note && a.text ? `<br><span class="s">划的是：${highlight(a.text.slice(0, 80), words)}</span>` : ''}</span>${c ? '<kbd>回车打开</kbd>' : ''}</button>`;
-      }).join('');
-    }
-    if (byContent.length) {
-      html += '<h2>资料 · 文件内容里有</h2>' + byContent.map(f => {
-        const c = mark();
-        const more = f.total > f.hits.length ? `<span class="s">还有 ${f.total - f.hits.length} 处</span>` : '';
-        return `<div class="hit-group${c}">
-          <button class="hit" data-file="${esc(f.name)}" data-page="${f.hits[0].page || ''}" data-chapter="${f.hits[0].chapter ?? ''}" data-para="${f.hits[0].para ?? ''}" data-sheet="${f.hits[0].sheet ?? ''}" data-word="${esc(words[0])}">
-            <span class="g">${fileGlyph(f.name)}</span>
-            <span><span class="t">${esc(f.name)}</span><br><span class="s">${f.total} 处</span></span>${c ? '<kbd>回车打开</kbd>' : ''}</button>
-          <ul class="spots">${f.hits.map(h => `<li><button data-file="${esc(f.name)}" data-page="${h.page || ''}" data-chapter="${h.chapter ?? ''}" data-para="${h.para ?? ''}" data-sheet="${h.sheet ?? ''}" data-word="${esc(words[0])}">
-            <b>${esc(h.label || '')}</b> ${highlight(h.snippet, words)}</button></li>`).join('')}${more ? `<li>${more}</li>` : ''}</ul>
-        </div>`;
-      }).join('');
-    }
-    if (fr.pending) html += `<p class="sub">还有 ${fr.pending} 个文件正在读取文字，过一会儿再搜就能搜到里面的内容。</p>`;
-    $('#results').innerHTML = html || `<p style="color:var(--muted)">没找到"${esc(q)}"。换个词试试，或者去记忆区新建一篇说明。</p>${fr.pending ? `<p class="sub">还有 ${fr.pending} 个文件正在读取文字，过一会儿再搜。</p>` : ''}`;
+    const pocket = r.pocket || [];
+    firstHit = tools[0] || notes[0] || byName[0] || annots[0] || byContent[0] || pocket[0] || null;
+    recordSearch(q, tools.length + notes.length + byName.length + byContent.length + annots.length + pocket.length);
+    lastSearchData = { q, words, tools, notes, byName, byContent, annots, pocket, pending: fr.pending || 0 };
+    renderSearchHits(state.searchTab || 'all');
   }
 
   let qTimer;
   $('#q').addEventListener('input', () => { clearTimeout(qTimer); qTimer = setTimeout(runSearch, 150); });
   $('#q').addEventListener('keydown', async e => {
-    if (e.key === 'Escape') { $('#q').value = ''; runSearch(); $('#q').blur(); }
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { $('#q').value = ''; runSearch(); $('#q').blur(); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); moveSearchActive(1); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); moveSearchActive(-1); return; }
     if (e.key === 'Enter') {
       clearTimeout(qTimer);
-      await runSearch();
-      const f = document.querySelector('#results .first');
-      const target = f && (f.matches('button, a') ? f : f.querySelector('.hit'));
+      if (state.view !== 'search' || !lastSearchData || lastSearchData.q !== $('#q').value.trim()) await runSearch();
+      const target = document.querySelector('#results .hit.active') || document.querySelector('#results .hit');
       if (target) target.click();
     }
   });
   $('#results').addEventListener('click', e => {
+    const st = e.target.closest('[data-search-tab]');
+    if (st) return renderSearchHits(st.dataset.searchTab);
+    const pkHit = e.target.closest('[data-pocket-name]');
+    if (pkHit) {
+      if (pkHit.dataset.pocketCloud) return openPocket();
+      return api('/api/pocket/open', { method: 'POST', json: { name: pkHit.dataset.pocketName } }).then(r => { if (!r.ok) toast(r.message || '打不开'); });
+    }
     const t = e.target.closest('[data-tool]');
     const n = e.target.closest('[data-note]');
     const fl = e.target.closest('[data-file]');
@@ -3139,13 +3433,16 @@
   }
 
   function highlight(text, words) {
-    let h = esc(text);
-    for (const w of words) {
-      if (!w) continue;
-      const re = new RegExp(esc(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-      h = h.replace(re, m => `<mark>${m}</mark>`);
+    const str = String(text ?? '');
+    const list = [...new Set((words || []).filter(Boolean).map(w => String(w)))].sort((a, b) => b.length - a.length);
+    if (!list.length) return esc(str);
+    const re = new RegExp(list.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
+    let out = '', last = 0, m;
+    while ((m = re.exec(str))) {
+      out += esc(str.slice(last, m.index)) + '<mark>' + esc(m[0]) + '</mark>';
+      last = m.index + m[0].length;
     }
-    return h;
+    return out + esc(str.slice(last));
   }
 
   // 打开一份资料：电子书在百宝匣里读，PDF 跳到对应页，其他交给浏览器
@@ -3193,7 +3490,6 @@
     return r;
   }
 
-  const verNum = v => { const m = /^(\d+)\.(\d+)/.exec(String(v || '')); return m ? Number(m[1]) * 1000 + Number(m[2]) : 0; };
 
   function skinThumb(k) {
     if (k.preview) return `<span class="skin-thumb"><img src="/skin/${encodeURIComponent(k.id)}/${esc(k.preview)}" alt=""></span>`;
@@ -3208,7 +3504,7 @@
     const priv = state.space === 'private';
     const cards = r.skins.map(k => {
       const on = k.id === r.current;
-      const old = k.fit && verNum(k.fit) && verNum(k.fit) < verNum(APP_VERSION);
+      const old = k.fit && cmpVer(k.fit, '0') > 0 && cmpVer(k.fit.split('.').slice(0, 2).join('.'), APP_VERSION.split('.').slice(0, 2).join('.')) < 0;
       return `<div class="skin-card${on ? ' on' : ''}">
         <button class="skin-pick" type="button" data-act="skin-use" data-id="${esc(k.id)}" aria-pressed="${on}">
           ${skinThumb(k)}
@@ -3353,6 +3649,8 @@
   }
 
   function resetSpaceState() {
+    for (const t of cloudPullTimers.values()) clearInterval(t);
+    cloudPullTimers.clear();
     closePanel();
     state.chat = [];
     state.butler = null;
@@ -3426,7 +3724,7 @@
     $('#scrim').hidden = false;
     $('#panel .panel-inner').innerHTML = html;
   }
-  const panelHead = title => `<h2 id="panel-title">${title}<button class="close" type="button" data-act="close" aria-label="关闭">×</button></h2>`;
+  const panelHead = title => `<h2 id="panel-title">${esc(title)}<button class="close" type="button" data-act="close" aria-label="关闭">×</button></h2>`;
 
   // ---------------------------------------------------------------- 工具体检
 
@@ -3673,7 +3971,7 @@
     mcSay(h < 5 ? '这么晚了……早点休息吧。' : h < 11 ? '早上好。' : h < 14 ? '中午好。' : h < 18 ? '下午好。' : h < 23 ? '晚上好。' : '夜深了……', 5000);
   }
   // ---- Live2D 看板娘（0.19）：用 PixiJS + pixi-live2d-display 画，Cubism Core 由后台从 Live2D 官网下载
-  const l2d = { app: null, model: null, cfg: null, over: {}, weights: {}, talkT: 0, mouse: null, tick: null };
+  const l2d = { app: null, model: null, cfg: null, over: {}, weights: {}, talkT: 0, mouse: null, resize: null, tick: null };
   // 没在皮肤里配的心情，按模型里有的表情、动作猜一个
   const L2D_GUESS = {
     开心: { expression: ['微笑', 'smile', 'happy', 'Smile'] },
@@ -3688,7 +3986,10 @@
       if (document.querySelector(`script[data-l2d="${src}"]`)) return res();
       const el = document.createElement('script');
       el.src = src; el.dataset.l2d = src;
-      el.onload = () => (window.__l2dCoreError ? rej(new Error(window.__l2dCoreError)) : res());
+      el.onload = () => {
+        if (window.__l2dCoreError) { el.remove(); rej(new Error(window.__l2dCoreError)); }
+        else res();
+      };
       el.onerror = () => { el.remove(); rej(new Error(window.__l2dCoreError || `没加载成功：${src}`)); };
       document.head.appendChild(el);
     });
@@ -3704,7 +4005,9 @@
     const box = $('#mascot');
     box.classList.remove('l2d');
     if (l2d.tick) { clearInterval(l2d.tick); l2d.tick = null; }
-    if (l2d.app) { try { l2d.app.destroy(false, { children: true }); } catch {} }
+    if (l2d.mouse) { window.removeEventListener('pointermove', l2d.mouse); l2d.mouse = null; }
+    if (l2d.resize) { window.removeEventListener('resize', l2d.resize); l2d.resize = null; }
+    if (l2d.app) { try { l2d.app.destroy(false, { children: true, texture: true, baseTexture: true }); } catch {} }
     l2d.app = l2d.model = null;
     const cv = box.querySelector('canvas.mc-l2d');
     if (cv) cv.remove();
@@ -3754,7 +4057,14 @@
         l2d.model.internalModel.focusController.focus(dx, dy);
       };
       window.addEventListener('pointermove', l2d.mouse, { passive: true });
-      window.addEventListener('resize', () => { if (l2d.app) { const b = $('#mascot .mc-body'); if (b.clientWidth) { l2d.app.renderer.resize(b.clientWidth, b.clientHeight); l2dFit(); } } });
+    }
+    if (!l2d.resize) {
+      l2d.resize = () => {
+        if (!l2d.app) return;
+        const b = $('#mascot .mc-body');
+        if (b && b.clientWidth) { l2d.app.renderer.resize(b.clientWidth, b.clientHeight); l2dFit(); }
+      };
+      window.addEventListener('resize', l2d.resize);
     }
     // 看不见的时候（不在工具区）不画，省电
     l2d.tick = setInterval(() => {
@@ -3884,7 +4194,22 @@
     if (!($('#panel') && !$('#panel').hidden && $('#chat-log'))) openChat();
   });
 
-  async function openChat() {
+  function saveChatHistory() {
+    if (state.space !== 'main') return;
+    try {
+      const done = state.chat.filter(m => !m.pending && !m.error).slice(-30);
+      localStorage.setItem('bb-chat:main', JSON.stringify(done));
+    } catch {}
+  }
+  function loadChatHistory() {
+    if (state.space !== 'main') return;
+    try {
+      const arr = JSON.parse(localStorage.getItem('bb-chat:main') || '[]');
+      if (Array.isArray(arr)) state.chat = arr.filter(m => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string').slice(-30);
+    } catch {}
+  }
+
+  async function openChat(prefill = '') {
     if (state.aiFree === undefined) {
       const st = await api('/api/settings');
       state.aiFree = !!(st.ai && st.ai.free);
@@ -3904,7 +4229,15 @@
       </form>
       ${state.chat.length ? '<button class="link-btn" data-act="chat-clear">清空对话</button>' : ''}`);
     renderChat();
-    setTimeout(() => $('#chat-input') && $('#chat-input').focus(), 50);
+    setTimeout(() => {
+      const inp = $('#chat-input');
+      if (!inp) return;
+      if (prefill) {
+        inp.value = prefill;
+        inp.setSelectionRange(prefill.length, prefill.length);
+      }
+      inp.focus();
+    }, 50);
   }
 
   function chatModeTip() {
@@ -3943,9 +4276,18 @@
           let label, done = a.done;
           if (a.type === 'launch') label = `${a.done ? '已打开' : '打开'}"${a.tool}"`;
           else if (a.type === 'open') label = `打开${a.kind === 'note' ? '说明' : '资料'}"${a.title}"`;
-          else if (a.type === 'create_note') { done = a.ok; label = a.ok ? `已新建"${a.id}"${a.page ? `，放进了"${a.page}"` : ''} · 打开看看` : `没建成：${a.message || ''}`; }
-          else if (a.type === 'put_in_page') { label = `已把 ${a.count} 件放进"${a.page}"${a.created ? '（新建的活页）' : ''}`; div.insertAdjacentHTML('beforeend', `<div class="chat-done">✓ ${esc(label)}</div>`); continue; }
-          else continue;
+          else if (a.type === 'create_note') {
+            if (!a.done) label = `确认新建说明"${a.title}"${a.page ? `（放进"${a.page}"）` : ''}`;
+            else if (a.ok) label = `已新建"${a.id}"${a.page ? `，放进了"${a.page}"` : ''} · 打开看看`;
+            else { div.insertAdjacentHTML('beforeend', `<div class="chat-done">没建成：${esc(a.message || '')}</div>`); continue; }
+          } else if (a.type === 'put_in_page') {
+            if (!a.done) label = `确认把 ${a.count} 件放进"${a.page}"`;
+            else {
+              label = a.ok ? `已把 ${a.count} 件放进"${a.page}"${a.created ? '（新建的活页）' : ''}` : `没放进去：${a.message || ''}`;
+              div.insertAdjacentHTML('beforeend', `<div class="chat-done">${a.ok ? '✓ ' : ''}${esc(label)}</div>`);
+              continue;
+            }
+          } else continue;
           div.insertAdjacentHTML('beforeend', `<button class="btn small ${done ? '' : 'primary'} chat-act" data-chat-act="${mi}:${ai}">${esc(label)}</button>`);
         }
       }
@@ -4005,20 +4347,34 @@
     reply.actions = r.actions || [];
     reply.steps = r.steps || reply.steps;
     setMood(r.mood);
-    renderChat();
-    // 吩咐打开的工具直接打开；新建、放进活页的已经做好了，刷新列表
-    for (const a of reply.actions) {
-      if (a.type === 'launch' && a.id) { a.done = true; launchTool(a.id); }
-    }
-    if (reply.actions.some(a => a.type === 'create_note' || a.type === 'put_in_page')) loadNotes();
+    saveChatHistory();
     renderChat();
   }
 
   async function chatAction(mi, ai) {
     const a = state.chat[mi].actions[ai];
-    if (a.type === 'launch' && a.id) { a.done = true; launchTool(a.id); renderChat(); }
-    if (a.type === 'open') { closePanel(); if (a.kind === 'note') openNote(a.id); else openFile(a.name); }
-    if (a.type === 'create_note' && a.ok) { closePanel(); openNote(a.id); }
+    if (!a) return;
+    if (a.type === 'launch' && a.id) { a.done = true; launchTool(a.id); renderChat(); return; }
+    if (a.type === 'open') { closePanel(); if (a.kind === 'note') openNote(a.id); else openFile(a.name); return; }
+    if (a.type === 'create_note') {
+      if (a.done && a.ok) { closePanel(); openNote(a.id); return; }
+      if (a.busy) return;
+      a.busy = true;
+      const r = await api('/api/butler/action', { method: 'POST', json: { type: 'create_note', title: a.title, text: a.text, page: a.page } });
+      a.busy = false;
+      a.done = true; a.ok = !!r.ok; a.id = r.id; a.page = r.page || a.page; a.message = r.message;
+      if (r.ok) loadNotes();
+      renderChat();
+      return;
+    }
+    if (a.type === 'put_in_page' && !a.done && !a.busy) {
+      a.busy = true;
+      const r = await api('/api/butler/action', { method: 'POST', json: { type: 'put_in_page', page: a.page, items: a.items } });
+      a.busy = false;
+      a.done = true; a.ok = !!r.ok; a.created = !!r.created; a.message = r.message;
+      if (r.ok) loadNotes();
+      renderChat();
+    }
   }
 
   function openSource(mi, n) {
@@ -4051,9 +4407,13 @@
     }
   });
 
+  $('#panel').addEventListener('focusin', e => {
+    if (e.target && e.target.id === 'clip-key') e.target.select();
+  });
   // 0.7 面板里的各种按钮
   $('#panel').addEventListener('click', e => {
     const t = e.target;
+    if (t.closest('a.bookmarklet')) { e.preventDefault(); return; }
     const ask1 = t.closest('[data-ask]');
     if (ask1) return sendChat(ask1.dataset.ask);
     const ca = t.closest('[data-chat-act]');
@@ -4139,7 +4499,7 @@
     (doc.head || doc.documentElement).appendChild(st);
     for (const h of r.notes.highlights.filter(x => x.chapter === r.chapter)) {
       const m = paintText(doc, h.text, h.id);
-      if (m && h.note) doc.querySelectorAll(`mark.hl[data-hl="${h.id}"]`).forEach(x => { x.dataset.note = '1'; x.title = h.note; });
+      if (m && h.note) doc.querySelectorAll(`mark.hl[data-hl="${CSS.escape(String(h.id))}"]`).forEach(x => { x.dataset.note = '1'; x.title = h.note; });
     }
     // 选中文字后，在上面弹出"划线 / 写笔记"
     doc.addEventListener('mouseup', () => setTimeout(() => showSelBar(doc), 10));
@@ -4183,7 +4543,7 @@
       r.notes.highlights.push(h);
       sel.removeAllRanges();
       const m = paintText(doc, text, h.id);
-      if (m && note) doc.querySelectorAll(`mark.hl[data-hl="${h.id}"]`).forEach(x => { x.dataset.note = '1'; x.title = note; });
+      if (m && note) doc.querySelectorAll(`mark.hl[data-hl="${CSS.escape(String(h.id))}"]`).forEach(x => { x.dataset.note = '1'; x.title = note; });
       await saveBookNotes();
       toast(note ? '笔记存好了' : '划好了');
     });
@@ -4567,6 +4927,16 @@
   }
   window.addEventListener('hashchange', route);
 
+  // 桌面版窗口缩放：不在 PDF 阅读器里时交给 Electron 缩放整个窗口（避免和 PDF 的 Ctrl+=/−/0 冲突）
+  document.addEventListener('keydown', e => {
+    if (e.defaultPrevented || state.view === 'pdf') return;
+    if (!window.baibaoDesktop || !window.baibaoDesktop.zoom) return;
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.key === '=' || e.key === '+') { e.preventDefault(); window.baibaoDesktop.zoom('in'); }
+    else if (e.key === '-') { e.preventDefault(); window.baibaoDesktop.zoom('out'); }
+    else if (e.key === '0') { e.preventDefault(); window.baibaoDesktop.zoom('reset'); }
+  });
+
   // 给 PDF 阅读器（pdfview.js）用的
   window.bbx = { api, toast, ask, state, setView, openNote, openChat, loadPdfjs, fileUrl, uploadFile, butlerName };
 
@@ -4577,13 +4947,14 @@
     if (v.version !== APP_VERSION) {
       const b = document.createElement('div');
       b.className = 'banner top';
-      const pageNewer = v.version && parseFloat(v.version) < parseFloat(APP_VERSION);
+      const pageNewer = v.version && cmpVer(v.version, APP_VERSION) < 0;
       b.textContent = !v.version ? OLD_BACKEND
         : pageNewer ? `页面是 ${APP_VERSION} 版，后台是 ${v.version} 版。` + OLD_BACKEND
         : `后台已经是 ${v.version} 版，页面还是旧的。按 Ctrl+F5 刷新一下页面。`;
       $('main').prepend(b);
     }
     await loadTools();
+    loadChatHistory();
     route();
     initPocket();
   })();

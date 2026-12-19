@@ -12,6 +12,7 @@
   const HL = ['yellow', 'green', 'blue', 'pink'];
   const INK = ['red', 'blue', 'black', 'green'];
   const NAMES = { yellow: '黄', green: '绿', blue: '蓝', pink: '粉', red: '红', black: '黑' };
+  const safeColor = c => (Object.prototype.hasOwnProperty.call(NAMES, c) ? c : 'x');
   const GAP = 18;         // 页与页之间
   const SIDE = 280;       // 便签栏宽
   const SIDE_MIN = 36;    // 收起时
@@ -41,7 +42,7 @@
       name, items: [], foreign: [], ours: new Set(), pages: [],
       scale: lsGet('bb-pdf-scale', 0) || 0, side: lsGet('bb-pdf-side', true),
       mode: 'read', inkColor: lsGet('bb-pdf-ink', 'red'), inkWidth: 2, lastColor: lsGet('bb-pdf-color', 'yellow'),
-      active: null, editing: null, word, undo: [], saveTimer: null, saving: false, status: '',
+      active: null, editing: null, word, undo: [], saveTimer: null, saving: false, saveAgain: false, savePromise: null, status: '',
       startPage: page || (pos && pos.page) || 1, startRatio: page ? 0 : (pos && pos.ratio) || 0,
       focusId: focus, seq: 0,
     };
@@ -84,6 +85,7 @@
     buildPages();
     status(saveText());
     paintAll();
+    loadOutline(me);
     requestAnimationFrame(() => {
       if (S !== me) return;
       if (S.focusId) return focusItem(S.focusId);
@@ -95,10 +97,21 @@
     if (!S) return;
     const s = S;
     S = null;
+    drag = null;
+    ink = null;
     savePos(s);
-    if (s.saveTimer) { clearTimeout(s.saveTimer); putItems(s); }
-    if (s.dirtyFile) B().api('/api/pdfnotes/flush?name=' + enc(s.name), { method: 'POST' });
+    if (s.relayT) { clearTimeout(s.relayT); s.relayT = null; }
+    if (s.findT) { clearTimeout(s.findT); s.findT = null; }
+    if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = null; putItems(s); }
+    const wait = s.savePromise || Promise.resolve();
+    if (s.dirtyFile) {
+      wait.finally(() => B().api('/api/pdfnotes/flush?name=' + enc(s.name), { method: 'POST' }));
+    }
     if (s.io) s.io.disconnect();
+    for (const pg of s.pages) {
+      if (pg.task) { try { pg.task.cancel(); } catch {} pg.task = null; }
+      if (pg.page) { try { pg.page.cleanup(); } catch {} pg.page = null; }
+    }
     try { s.task && s.task.destroy(); } catch {}
     hideBars();
     const v = $('#view-pdf');
@@ -114,6 +127,7 @@
   function shell() {
     return `<div class="pv-bar">
       <button class="btn ghost" data-pv="back">← 返回</button>
+      <button class="btn ghost" data-pv="toc" id="pv-toc-btn" aria-pressed="false" hidden>目录</button>
       <div class="pv-name"><strong id="pv-title"></strong><span id="pv-status" class="pv-status"></span></div>
       <label class="pv-find"><span class="sr">在这份 PDF 里找</span><input id="pv-find" type="search" placeholder="在这份 PDF 里找  Ctrl+F" autocomplete="off"></label>
       <span class="pv-pageno"><input id="pv-page" inputmode="numeric" aria-label="第几页" value="1"> / <span id="pv-total">…</span></span>
@@ -134,6 +148,7 @@
     </div>
     <div id="pv-scroll" class="pv-scroll" tabindex="-1"><div id="pv-wrap" class="pv-wrap"><div id="pv-pages" class="pv-pages"></div><div id="pv-side" class="pv-side"></div><svg id="pv-links" class="pv-links" aria-hidden="true"></svg></div></div>
     <div id="pv-found" class="pv-found" hidden></div>
+    <aside id="pv-toc" class="pv-toc" hidden></aside>
     <aside id="pv-list" class="pv-list" hidden></aside>
     <div id="pv-menu" class="pv-menu" hidden></div>`;
   }
@@ -216,6 +231,7 @@
     pg.rendered = 0;
     pg.vp = null;
     if (pg.task) { try { pg.task.cancel(); } catch {} pg.task = null; }
+    if (pg.page) { try { pg.page.cleanup(); } catch {} pg.page = null; }
     const c = pg.el.querySelector('canvas');
     if (c) { c.width = c.height = 0; }
     pg.el.innerHTML = `<div class="pv-num">${pg.n}</div>`;
@@ -291,7 +307,8 @@
 
   function rgbOf(c) {
     if (!c || c.length < 3) return 'rgb(255,214,90)';
-    return `rgb(${c[0]},${c[1]},${c[2]})`;
+    const ch = v => Math.max(0, Math.min(255, Math.round(Number(v) || 0)));
+    return `rgb(${ch(c[0])},${ch(c[1])},${ch(c[2])})`;
   }
   function addForeign(pg, annots) {
     for (const a of annots || []) {
@@ -349,17 +366,17 @@
         for (const r of it.rects) {
           const [x, y, w, h] = vpRect(vp, r);
           const line = it.foreign && it.sub !== 'Highlight';
-          mh += `<i class="pv-hl c-${it.color || 'x'}${line ? ' line' : ''}${on}" data-id="${esc(it.id)}" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;${it.foreign ? '--c:' + it.css : ''}"></i>`;
+          mh += `<i class="pv-hl c-${safeColor(it.color)}${line ? ' line' : ''}${on}" data-id="${esc(it.id)}" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;${it.foreign ? '--c:' + esc(it.css) : ''}"></i>`;
         }
       } else if (it.type === 'ink') {
         const d = it.paths.map(p => p.map((pt, i) => {
           const [x, y] = vp.convertToViewportPoint(pt[0], pt[1]);
           return (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1);
         }).join('')).join('');
-        svg += `<path class="pv-ink c-${it.color || 'x'}${on}" data-id="${esc(it.id)}" d="${d}" stroke-width="${(it.width || 2) * vp.scale}" ${it.foreign ? `style="stroke:${it.css}"` : ''}/>`;
+        svg += `<path class="pv-ink c-${safeColor(it.color)}${on}" data-id="${esc(it.id)}" d="${d}" stroke-width="${(it.width || 2) * vp.scale}" ${it.foreign ? `style="stroke:${esc(it.css)}"` : ''}/>`;
       } else if (it.type === 'note') {
         const [x, y] = vp.convertToViewportPoint(it.at[0], it.at[1]);
-        icons += `<button class="pv-pin c-${it.color || 'x'}${on}${it.foreign ? ' foreign' : ''}" data-id="${esc(it.id)}" style="left:${x}px;top:${y}px;${it.foreign ? '--c:' + it.css : ''}" aria-label="便签"></button>`;
+        icons += `<button class="pv-pin c-${safeColor(it.color)}${on}${it.foreign ? ' foreign' : ''}" data-id="${esc(it.id)}" style="left:${x}px;top:${y}px;${it.foreign ? '--c:' + esc(it.css) : ''}" aria-label="便签"></button>`;
       }
     }
     marks.innerHTML = mh;
@@ -393,10 +410,12 @@
   const hasCard = it => it.type === 'note' || !!it.note || S.editing === it.id;
 
   // 便签栏：卡片按原文的高度对齐，挤不下往下推；已有的卡片原地更新，正在打字的那张绝不重建（不然输入法打到一半会丢字）
-  const dyOf = it => (it.foreign ? (S.fdy && S.fdy[it.id]) : it.dy) || 0;
+  // dy 按 PDF 基准比例（scale=1）保存，缩放后按当前 S.scale 换算，不会错位
+  const dyOf = it => Math.round((((it.foreign ? (S.fdy && S.fdy[it.id]) : it.dy) || 0) * (S.scale || 1)));
   function layoutNotes() {
     if (!S || !S.pages.length) return;
     const side = $('#pv-side');
+    if (!side) return;
     const cards = allItems().filter(hasCard).map(it => ({ it, a: anchorOf(it) })).filter(c => c.a);
     cards.forEach(c => { c.want = c.a.y - 10 + dyOf(c.it); });
     cards.sort((p, q) => p.want - q.want || p.a.x - q.a.x);
@@ -418,25 +437,34 @@
       return el;
     });
     for (const el of keep.values()) el.remove();
-    let bottom = -1e9;
-    const links = [];
     // 展开宽一点：右边有空就往右伸，没空就往左压一点在书页边上
     const sc = $('#pv-scroll');
     const room = sc.clientWidth - ($('#pv-wrap').offsetLeft + S.pagesW + 24) - 16;
     const wideW = Math.max(300, Math.min(WIDE, room));
     const wideL = Math.min(0, room - wideW);
+    // 第一轮写入宽度；第二轮统一读高度，避免循环里交替读写触发 O(N) 次强制重排
     cards.forEach((c, i) => {
       const el = els[i];
+      if (c.it.wide && S.side) { el.style.width = wideW + 'px'; el.style.left = wideL + 'px'; }
+      else { el.style.width = ''; el.style.left = ''; }
+    });
+    const heights = els.map(el => el.offsetHeight);
+    let bottom = -1e9;
+    const links = [];
+    const writes = [];
+    cards.forEach((c, i) => {
       const focus = S.active === c.it.id || S.editing === c.it.id;
       const top = Math.max(c.want, bottom + 8);
-      if (!S.side && !focus) el.classList.add('tab');
-      else if (S.side && top - c.want > FAR && !focus && !c.it.wide) el.classList.add('tab');
-      el.style.top = top + 'px';
-      if (c.it.wide && S.side) { el.style.width = wideW + 'px'; el.style.left = wideL + 'px'; } else { el.style.width = ''; el.style.left = ''; }
-      const h = el.offsetHeight;
+      const isTab = (!S.side && !focus) || (S.side && top - c.want > FAR && !focus && !c.it.wide);
+      const h = isTab ? (S.side ? 26 : 22) : heights[i];
+      writes.push({ el: els[i], top, isTab });
       if (S.side || !focus) bottom = top + h;
-      if (S.side && !el.classList.contains('tab')) links.push({ it: c.it, a: c.a, y: top + 16, on: focus, x: c.it.wide ? wideL : 0 });
+      if (S.side && !isTab) links.push({ it: c.it, a: c.a, y: top + 16, on: focus, x: c.it.wide ? wideL : 0 });
     });
+    for (const w of writes) {
+      w.el.style.top = w.top + 'px';
+      if (w.isTab) w.el.classList.add('tab');
+    }
     drawLinks(links);
     if (S.editing) {
       const ta = side.querySelector(`.pv-card[data-id="${CSS.escape(S.editing)}"] textarea`);
@@ -446,11 +474,11 @@
     side.querySelectorAll('textarea').forEach(autoGrow);
   }
 
-  const cardSig = it => JSON.stringify([it.note || '', it.text || '', it.color, it.page, !!it.wide]);
-  const cardClass = it => `pv-card c-${it.color || 'x'}${S.active === it.id || S.editing === it.id ? ' on' : ''}${it.foreign ? ' foreign' : ''}${it.wide ? ' wide' : ''}`;
+  const cardSig = it => JSON.stringify([it.note || '', it.text || '', safeColor(it.color), Number(it.page) || 1, !!it.wide]);
+  const cardClass = it => `pv-card c-${safeColor(it.color)}${S.active === it.id || S.editing === it.id ? ' on' : ''}${it.foreign ? ' foreign' : ''}${it.wide ? ' wide' : ''}`;
 
   function cardHtml(it) {
-    const col = it.foreign ? `style="--c:${it.css}"` : '';
+    const col = it.foreign ? `style="--c:${esc(it.css)}"` : '';
     const quote = it.type === 'highlight' && it.text ? `<div class="pv-quote">${esc(it.text.length > 80 ? it.text.slice(0, 80) + '…' : it.text)}</div>` : '';
     const first = (it.note || '').split('\n')[0] || (it.type === 'note' ? '空便签' : '…');
     const body = it.foreign
@@ -459,7 +487,7 @@
     return `<div class="${cardClass(it)}" data-id="${esc(it.id)}" ${col}>
       <div class="pv-tabtext">${esc(first.slice(0, 16))}</div>
       <div class="pv-cardin">
-        <div class="pv-cardhead" title="按住这里可以上下拖动"><span class="pv-grip" aria-hidden="true"></span><span class="pv-pg">第 ${it.page} 页</span>
+        <div class="pv-cardhead" title="按住这里可以上下拖动"><span class="pv-grip" aria-hidden="true"></span><span class="pv-pg">第 ${Number(it.page) || 1} 页</span>
           <button class="pv-x" data-wide="${esc(it.id)}" aria-label="${it.wide ? '收窄' : '展开宽一点'}" title="${it.wide ? '收窄' : '展开宽一点'}">${it.wide ? '⇤' : '⇥'}</button>
           ${it.foreign ? '' : `<button class="pv-x" data-del="${esc(it.id)}" aria-label="删掉这张便签" title="删掉">×</button>`}</div>
         ${quote}${body}
@@ -475,7 +503,7 @@
     svg.innerHTML = links.map(l => {
       const mx = (l.a.x + sx) / 2;
       const ex = sx + (l.x || 0);
-      return `<path class="${l.on ? 'on ' : ''}c-${l.it.color || 'x'}" ${l.it.foreign ? `style="stroke:${l.it.css}"` : ''} d="M${l.a.x.toFixed(1)} ${l.a.y.toFixed(1)} C${mx} ${l.a.y.toFixed(1)}, ${mx} ${l.y}, ${ex} ${l.y}"/>`;
+      return `<path class="${l.on ? 'on ' : ''}c-${safeColor(l.it.color)}" ${l.it.foreign ? `style="stroke:${esc(l.it.css)}"` : ''} d="M${l.a.x.toFixed(1)} ${l.a.y.toFixed(1)} C${mx} ${l.a.y.toFixed(1)}, ${mx} ${l.y}, ${ex} ${l.y}"/>`;
     }).join('');
   }
 
@@ -507,14 +535,24 @@
     status('正在保存…');
     S.saveTimer = setTimeout(() => putItems(S), 700);
   }
-  async function putItems(s) {
-    if (!s) return;
+  function putItems(s) {
+    if (!s) return Promise.resolve();
+    if (s.saving) { s.saveAgain = true; return s.savePromise || Promise.resolve(); }
     s.saveTimer = null;
-    const items = s.items.filter(it => !(it.type === 'note' && !it.note && s.editing !== it.id));
-    const r = await B().api('/api/pdfnotes?name=' + enc(s.name), { method: 'PUT', json: { items } });
-    if (s !== S) return;
-    if (r.ok) { S.wrote = S.wrote && { ...S.wrote, rev: -1 }; status(saveText(true)); }
-    else status('没保存上：' + (r.message || ''), true);
+    s.saving = true;
+    const job = (async () => {
+      do {
+        s.saveAgain = false;
+        const items = s.items.filter(it => !(it.type === 'note' && !it.note && s.editing !== it.id));
+        const r = await B().api('/api/pdfnotes?name=' + enc(s.name), { method: 'PUT', json: { items } });
+        if (s === S) {
+          if (r.ok) { S.wrote = S.wrote && { ...S.wrote, rev: -1 }; status(saveText(true)); }
+          else status('没保存上：' + (r.message || ''), true);
+        }
+      } while (s.saveAgain);
+    })().finally(() => { s.saving = false; });
+    s.savePromise = job;
+    return job;
   }
   function saveText(justSaved) {
     if (!S.items.length) return '';
@@ -794,9 +832,10 @@
     S.dragged = true;
     setTimeout(() => { if (S) S.dragged = false; }, 50);
     const it = g.it;
-    // 放在哪就记住它离原文多远；离原文太远就不让了
+    // 放在哪就记住它离原文多远（按 scale=1 存）；离原文太远就不让了
     const a = anchorOf(it);
-    const nv = Math.max(-1500, Math.min(1500, Math.round(parseFloat(g.el.style.top) - (a.y - 10))));
+    const cssDy = parseFloat(g.el.style.top) - (a.y - 10);
+    const nv = Math.max(-1500, Math.min(1500, Math.round(cssDy / (S.scale || 1))));
     if (it.foreign) { S.fdy = S.fdy || {}; S.fdy[it.id] = nv; return layoutNotes(); }
     snapshot();
     if (Math.abs(nv) < 4) delete it.dy; else it.dy = nv;
@@ -918,7 +957,11 @@
     S.scale = Math.max(0.4, Math.min(3, Math.round(to * 100) / 100));
     lsSet('bb-pdf-scale', S.scale);
     sizePages();
-    for (const p of S.pages) if (p.rendered) { p.rendered = -1; }
+    for (const p of S.pages) {
+      if (p.task) { try { p.task.cancel(); } catch {} p.task = null; }
+      if (p.visible && p.rendered) p.rendered = -1;
+      else if (p.rendered) unrender(p);
+    }
     $('#pv-scroll').scrollTop = pg.top + pg.ph * ratio;
     for (const p of S.pages) if (p.visible) renderPage(p);
     layoutNotes();
@@ -956,9 +999,14 @@
       if (seq !== S.seq) return;
       if (S.texts[i] === undefined) {
         try {
-          const page = S.pages[i - 1].page || (S.pages[i - 1].page = await S.doc.getPage(i));
-          const tc = await page.getTextContent();
-          S.texts[i] = tc.items.map(x => x.str + (x.hasEOL ? '\n' : '')).join('');
+          const cached = S.pages[i - 1].page;
+          const page = cached || await S.doc.getPage(i);
+          try {
+            const tc = await page.getTextContent();
+            S.texts[i] = tc.items.map(x => x.str + (x.hasEOL ? '\n' : '')).join('');
+          } finally {
+            if (!cached) { try { page.cleanup(); } catch {} }
+          }
         } catch { S.texts[i] = ''; }
       }
       const t = S.texts[i], lt = t.toLowerCase();
@@ -972,7 +1020,18 @@
   }
   function renderFound(q, hits, more) {
     const box = $('#pv-found');
-    const hl = s => esc(s).replace(new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[&<>"']/g, c => esc(c)), 'gi'), m => `<mark>${m}</mark>`);
+    const lq = q.toLowerCase();
+    const hl = s => {
+      const str = String(s || '');
+      const low = str.toLowerCase();
+      if (!lq) return esc(str);
+      let out = '', i = 0, j;
+      while ((j = low.indexOf(lq, i)) >= 0) {
+        out += esc(str.slice(i, j)) + '<mark>' + esc(str.slice(j, j + q.length)) + '</mark>';
+        i = j + q.length;
+      }
+      return out + esc(str.slice(i));
+    };
     box.innerHTML = `<div class="pv-foundh"><span>"${esc(q)}" ${hits.length ? `找到 ${hits.length}${hits.length >= 5 * S.doc.numPages ? '+' : ''} 处` : more ? '' : '没找到'}${more ? '，还在找…' : ''}</span><button class="pv-x" data-pv="find-close" aria-label="关掉">×</button></div>`
       + hits.slice(0, 300).map(h => `<button class="pv-hitrow" data-go="${h.page}"><b>第 ${h.page} 页</b> ${hl(h.snip)}</button>`).join('')
       + (!hits.length && !more ? '<p class="sub">扫描版的 PDF 里没有文字，找不到；可以先用"文字识别"工具把它变成能搜的 PDF。</p>' : '');
@@ -988,10 +1047,11 @@
     box.innerHTML = `<div class="pv-listh"><strong>全部便签和划线 · ${list.length}</strong><button class="pv-x" data-pv="list" aria-label="关掉">×</button></div>
       ${list.length ? '' : '<p class="sub">还没有批注。选中一段字就能划线或贴便签；双击空白处可以单独贴一张。</p>'}
       ${list.map(it => {
-        const h = it.page !== last ? `<h4>第 ${it.page} 页</h4>` : '';
-        last = it.page;
+        const pn = Number(it.page) || 1;
+        const h = pn !== last ? `<h4>第 ${pn} 页</h4>` : '';
+        last = pn;
         const kind = it.type === 'ink' ? '手写' : it.type === 'note' ? '便签' : '划线';
-        return h + `<button class="pv-li c-${it.color || 'x'}" data-focus="${esc(it.id)}" ${it.foreign ? `style="--c:${it.css}"` : ''}>
+        return h + `<button class="pv-li c-${safeColor(it.color)}" data-focus="${esc(it.id)}" ${it.foreign ? `style="--c:${esc(it.css)}"` : ''}>
           <span class="k">${kind}${it.foreign ? ' · ' + esc(it.author || '别的阅读器') : ''}</span>
           ${it.text ? `<span class="q">${esc(it.text.length > 90 ? it.text.slice(0, 90) + '…' : it.text)}</span>` : ''}
           ${it.note ? `<span class="n">${esc(it.note)}</span>` : ''}</button>`;
@@ -999,11 +1059,64 @@
     box.hidden = false;
   }
 
+  async function loadOutline(me) {
+    try {
+      const outline = await me.doc.getOutline();
+      if (S !== me || !outline || !outline.length) return;
+      const flat = [];
+      const walk = (nodes, depth) => {
+        if (!Array.isArray(nodes) || depth > 4) return;
+        for (const it of nodes) {
+          if (!it) continue;
+          flat.push({ title: String(it.title || '（无标题）'), dest: it.dest, depth });
+          if (it.items && it.items.length) walk(it.items, depth + 1);
+        }
+      };
+      walk(outline, 0);
+      if (!flat.length) return;
+      me.outline = flat;
+      const btn = $('#pv-toc-btn');
+      const box = $('#pv-toc');
+      if (!btn || !box) return;
+      btn.hidden = false;
+      box.innerHTML = `<h4>目录（${flat.length}）</h4>` + flat.map((it, i) =>
+        `<button type="button" class="pv-toc-item" data-toc-idx="${i}" style="padding-left:${8 + it.depth * 14}px">${esc(it.title)}</button>`
+      ).join('');
+    } catch {}
+  }
+
+  function toggleToc() {
+    const box = $('#pv-toc');
+    const btn = $('#pv-toc-btn');
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (btn) btn.setAttribute('aria-pressed', String(!box.hidden));
+  }
+
+  async function goOutline(idx) {
+    if (!S || !S.outline || !S.outline[idx]) return;
+    let dest = S.outline[idx].dest;
+    try {
+      if (typeof dest === 'string') dest = await S.doc.getDestination(dest);
+      if (Array.isArray(dest) && dest[0]) {
+        const pi = await S.doc.getPageIndex(dest[0]);
+        goPage(pi + 1);
+        if (innerWidth < 1000) {
+          const box = $('#pv-toc');
+          const btn = $('#pv-toc-btn');
+          if (box) box.hidden = true;
+          if (btn) btn.setAttribute('aria-pressed', 'false');
+        }
+      }
+    } catch {}
+  }
+
   function openMenu() {
     const m = $('#pv-menu');
     if (!m.hidden) { m.hidden = true; return; }
     const sp = B().state.space === 'private' ? '&space=private' : '';
-    m.innerHTML = `<button data-pv="export">${S.exported && S.exported.note ? '更新读书笔记（补上新批注）' : '导出成读书笔记'}</button>
+    m.innerHTML = `${B().state.space === 'main' ? '<button data-pv="ask-this">问问这篇 PDF</button>' : ''}
+      <button data-pv="export">${S.exported && S.exported.note ? '更新读书笔记（补上新批注）' : '导出成读书笔记'}</button>
       <a href="/api/pdfnotes/export?name=${enc(S.name)}${sp}" download>另存一份带批注的 PDF</a>
       <label class="pv-check"><input type="checkbox" data-pv="write" ${S.writeToFile ? 'checked' : ''}> 批注写进 PDF 文件本身<small>别人用 Edge、WPS 打开也能看到</small></label>
       ${S.writeToFile ? '<button data-pv="flush">现在就写进 PDF</button>' : ''}
@@ -1119,6 +1232,8 @@
       if (act === 'eraser') return setMode(S.mode === 'erase' ? 'ink' : 'erase');
       if (act === 'undo') return undo();
       if (act === 'side') { S.side = !S.side; lsSet('bb-pdf-side', S.side); sizePages(); return layoutNotes(); }
+      if (act === 'toc') return toggleToc();
+      if (act === 'ask-this') { $('#pv-menu').hidden = true; return B().openChat(`请先读一下资料《${S.name}》，`); }
       if (act === 'list') return openList();
       if (act === 'menu') return openMenu();
       if (act === 'export') return exportNotes();
@@ -1134,6 +1249,8 @@
     if (iw) { S.inkWidth = Number(iw.dataset.inkWidth); return setMode('ink'); }
     const go = t.closest('[data-go]');
     if (go) { const w = $('#pv-find').value.trim(); return goPage(Number(go.dataset.go), { word: w }); }
+    const toc = t.closest('[data-toc-idx]');
+    if (toc) return goOutline(Number(toc.dataset.tocIdx));
     const fo = t.closest('[data-focus]');
     if (fo) { if (innerWidth < 900) $('#pv-list').hidden = true; return focusItem(fo.dataset.focus); }
     const del = t.closest('[data-del]');
@@ -1208,6 +1325,7 @@
     if (!S) return;
     const ta = e.target.closest('.pv-card textarea');
     if (ta) {
+      if (S.composing || e.isComposing) { autoGrow(ta); return; }
       const it = S.items.find(x => x.id === ta.closest('.pv-card').dataset.id);
       if (!it) return;
       if (!S.typing) { snapshot(); S.typing = true; }
@@ -1220,7 +1338,11 @@
       S.relayT = setTimeout(() => relayoutKeepFocus(), 400);
       return changed({ layout: false });
     }
-    if (e.target.id === 'pv-find') { clearTimeout(S.findT); S.findT = setTimeout(() => find(e.target.value), 350); }
+    if (e.target.id === 'pv-find') {
+      if (S.composing || e.isComposing) return;
+      clearTimeout(S.findT);
+      S.findT = setTimeout(() => find(e.target.value), 350);
+    }
   }
   // 打字时卡片长高了，下面的卡片要让开
   function relayoutKeepFocus() {
@@ -1260,7 +1382,18 @@
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); return undo(); }
     if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) { e.preventDefault(); return zoom(S.scale * 1.15); }
     if ((e.ctrlKey || e.metaKey) && e.key === '-') { e.preventDefault(); return zoom(S.scale / 1.15); }
-    if (e.key === 'Escape') { if (S.mode !== 'read') return setMode('read'); hideBars(); if (!$('#pv-list').hidden) { $('#pv-list').hidden = true; return; } if (S.active) return setActive(null); return back(); }
+    if ((e.ctrlKey || e.metaKey) && e.key === '0' && !e.altKey) { e.preventDefault(); return zoom(fitScale()); }
+    if (e.key === 'Escape') {
+      if ($('#panel') && !$('#panel').hidden) return;
+      if (S.mode !== 'read') return setMode('read');
+      hideBars();
+      if (!$('#pv-menu').hidden) { $('#pv-menu').hidden = true; return; }
+      if (!$('#pv-found').hidden) { $('#pv-found').hidden = true; return; }
+      if ($('#pv-toc') && !$('#pv-toc').hidden) { $('#pv-toc').hidden = true; const tb = $('#pv-toc-btn'); if (tb) tb.setAttribute('aria-pressed', 'false'); return; }
+      if (!$('#pv-list').hidden) { $('#pv-list').hidden = true; return; }
+      if (S.active) return setActive(null);
+      return back();
+    }
     if ((e.key === 'Delete' || e.key === 'Backspace') && S.active && S.items.some(x => x.id === S.active)) { e.preventDefault(); return removeItem(S.active); }
     const sc = $('#pv-scroll');
     if (e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) { e.preventDefault(); sc.scrollTop += sc.clientHeight * 0.9; }
@@ -1289,7 +1422,13 @@
     v.addEventListener('mouseup', onMouseUp);
     v.addEventListener('input', onInput);
     v.addEventListener('compositionstart', () => { if (S) S.composing = true; });
-    v.addEventListener('compositionend', () => { if (S) S.composing = false; });
+    v.addEventListener('compositionend', e => {
+      if (!S) return;
+      S.composing = false;
+      if (e.target && (e.target.closest('.pv-card textarea') || e.target.id === 'pv-find')) {
+        onInput({ target: e.target, isComposing: false });
+      }
+    });
     v.addEventListener('focusout', onFocusOut);
     v.addEventListener('mouseover', onHover);
     v.addEventListener('change', e => { if (S && e.target.dataset.pv === 'write') setWrite(e.target.checked); });
@@ -1300,8 +1439,30 @@
     v.addEventListener('scroll', e => { if (e.target.id === 'pv-scroll') onScroll(); }, true);
     v.addEventListener('wheel', e => { if (S && (e.ctrlKey || e.metaKey) && e.target.closest('#pv-scroll')) { e.preventDefault(); zoom(S.scale * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); } }, { passive: false });
     document.addEventListener('keydown', onKey);
-    window.addEventListener('resize', () => { if (S && S.pages.length) layoutNotes(); });
-    window.addEventListener('beforeunload', () => { if (S) { savePos(S); if (S.saveTimer) putItems(S); } });
+    let resizeRaf = 0;
+    window.addEventListener('resize', () => {
+      if (resizeRaf || !S || !S.pages.length) return;
+      resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; if (S && S.pages.length) layoutNotes(); });
+    });
+    window.addEventListener('beforeunload', () => {
+      if (!S) return;
+      savePos(S);
+      if (S.saveTimer) {
+        clearTimeout(S.saveTimer);
+        S.saveTimer = null;
+        const items = S.items.filter(it => !(it.type === 'note' && !it.note && S.editing !== it.id));
+        const body = JSON.stringify({ items });
+        const sp = B().state.space === 'private' ? '&space=private' : '';
+        try {
+          fetch('/api/pdfnotes?name=' + enc(S.name) + sp, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', 'X-Baibao': '1' },
+            body,
+            keepalive: body.length <= 60000,
+          });
+        } catch {}
+      }
+    });
   }
 
   window.bbPdf = {

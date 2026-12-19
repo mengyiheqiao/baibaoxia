@@ -8,5 +8,6 @@ contextBridge.exposeInMainWorld('baibaoDesktop', {
   setCloseMode: mode => ipcRenderer.invoke('baibao:set-close-mode', mode),
   openDataDir: () => ipcRenderer.invoke('baibao:open-data-dir'),
   dragOut: name => ipcRenderer.send('baibao:drag-out', String(name)),
+  zoom: dir => ipcRenderer.send('baibao:zoom', String(dir)),
   onCommand: cb => ipcRenderer.on('baibao:cmd', (_e, cmd) => cb(String(cmd))),
 });

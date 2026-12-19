@@ -1,12 +1,18 @@
 // 百宝匣桌面版：一个独立的窗口 + 右下角托盘 + 全局快捷键。
 // 后台还是同一个 server.js，只是跑在这个程序里面，不再需要黑色窗口和浏览器。
 'use strict';
-const { app, BrowserWindow, Tray, Menu, globalShortcut, shell, nativeImage, dialog, ipcMain, clipboard, screen } = require('electron');
+const { app, BrowserWindow, Tray, Menu, globalShortcut, shell, nativeImage, dialog, ipcMain, clipboard, screen, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
 
 const os = require('os');
+
+const samePath = (a, b) => {
+  const pa = path.resolve(String(a || ''));
+  const pb = path.resolve(String(b || ''));
+  return process.platform === 'win32' ? pa.toLowerCase() === pb.toLowerCase() : pa === pb;
+};
 
 // ---- 临时模式：在学校、网吧这类别人的电脑上用。数据和浏览器缓存都放进系统临时文件夹，退出时整个删掉
 const TEMP_PREFIX = 'baibaoxia-temp-';
@@ -15,7 +21,7 @@ const TEMP_DIR = (() => {
   if (!a) return '';
   const d = path.resolve(a.slice('--baibao-temp='.length));
   // 只认系统临时文件夹里、名字对得上的文件夹，免得退出时删错东西
-  return path.dirname(d) === path.resolve(os.tmpdir()) && path.basename(d).startsWith(TEMP_PREFIX) ? d : '';
+  return samePath(path.dirname(d), os.tmpdir()) && path.basename(d).startsWith(TEMP_PREFIX) ? d : '';
 })();
 if (TEMP_DIR) {
   fs.mkdirSync(TEMP_DIR, { recursive: true });
@@ -44,8 +50,8 @@ let base = '';
 let hiddenTipShown = false;
 let relaunching = false;
 
-const DEFAULT_KEYS = { 呼出: 'CommandOrControl+Alt+B', 老板键: 'CommandOrControl+Alt+X', 私密: 'CommandOrControl+Alt+H' };
-const KEY_CMD = { 呼出: 'show', 老板键: 'boss', 私密: 'private' };
+const DEFAULT_KEYS = { 呼出: 'CommandOrControl+Alt+B', 快搜: 'CommandOrControl+Alt+Space', 老板键: 'CommandOrControl+Alt+X', 私密: 'CommandOrControl+Alt+H' };
+const KEY_CMD = { 呼出: 'show', 快搜: 'quicksearch', 老板键: 'boss', 私密: 'private' };
 
 // ---- 只允许开一个
 if (!app.requestSingleInstanceLock()) {
@@ -85,6 +91,23 @@ global.baibaoDesktop = {
   setAutostart(on) {
     try { app.setLoginItemSettings({ openAtLogin: !!on, args: ['--hidden'] }); } catch {}
   },
+  openExternal(u) {
+    const s = String(u || '');
+    if (/^(https?|mailto):/i.test(s)) shell.openExternal(s);
+  },
+  openPath(p) {
+    if (p) shell.openPath(String(p));
+  },
+  ...(app.isPackaged && safeStorage.isEncryptionAvailable() ? {
+    encryptSecret(s) {
+      return 'dpapi:' + safeStorage.encryptString(String(s)).toString('base64');
+    },
+    decryptSecret(s) {
+      const str = String(s || '');
+      if (!str.startsWith('dpapi:')) return str;
+      try { return safeStorage.decryptString(Buffer.from(str.slice(6), 'base64')); } catch { return null; }
+    },
+  } : {}),
 };
 
 function settings() { try { return serverApi.readSettings(); } catch { return {}; } }
@@ -175,7 +198,7 @@ function cleanupTempLater(dir) {
     let n = 0;
     const tick = () => {
       if (alive() && n++ < 60) return setTimeout(tick, 500);
-      for (let i = 0; i < 10 && fs.existsSync(dir); i++) { rm(dir); if (fs.existsSync(dir)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800); }
+      for (let i = 0; i < 15 && fs.existsSync(dir); i++) { rm(dir); if (fs.existsSync(dir)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); }
     };
     setTimeout(tick, 300);`;
   try {
@@ -193,7 +216,7 @@ function cleanupOldTemps() {
   try { names = fs.readdirSync(t); } catch { return; }
   for (const n of names) {
     const d = path.join(t, n);
-    if (!n.startsWith(TEMP_PREFIX) || d === TEMP_DIR) continue;
+    if (!n.startsWith(TEMP_PREFIX) || (TEMP_DIR && samePath(d, TEMP_DIR))) continue;
     try { require(path.join(__dirname, '..', 'lib', 'fsx.js')).removeTree(d, 1); } catch {}
   }
 }
@@ -318,30 +341,26 @@ function createWindow() {
   });
 
   // 新窗口：同一个百宝匣里的东西（PDF、图片）在百宝匣自己的小窗口里打开；外面的网址交给默认浏览器
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith(base + '/')) {
-      return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: ICON, backgroundColor: '#ffffff', webPreferences: { sandbox: true, contextIsolation: true } } };
-    }
-    if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
-    return { action: 'deny' };
-  });
-  win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith(base + '/')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); }
-  });
-  win.webContents.on('did-create-window', child => {
-    child.webContents.on('will-navigate', (e, url) => {
+  function attachWindowGuards(wc) {
+    wc.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith(base + '/')) {
+        return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: ICON, backgroundColor: '#ffffff', webPreferences: { sandbox: true, contextIsolation: true } } };
+      }
+      if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    wc.on('will-navigate', (e, url) => {
       if (!url.startsWith(base + '/')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); }
     });
-  });
-  // F12 打开开发者工具，F5 / Ctrl+R 刷新，Ctrl+= / Ctrl+- 缩放
+    wc.on('did-create-window', child => attachWindowGuards(child.webContents));
+  }
+  attachWindowGuards(win.webContents);
+  // F12 打开开发者工具，F5 / Ctrl+R 刷新（Ctrl+=/-/0 由页面决定是缩放 PDF 还是缩放窗口）
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;
     const k = input.key;
     if (k === 'F12') { win.webContents.toggleDevTools(); e.preventDefault(); }
     else if (k === 'F5' || (input.control && k.toLowerCase() === 'r')) { win.webContents.reload(); e.preventDefault(); }
-    else if (input.control && (k === '=' || k === '+')) { win.webContents.setZoomLevel(Math.min(5, win.webContents.getZoomLevel() + 0.5)); e.preventDefault(); }
-    else if (input.control && k === '-') { win.webContents.setZoomLevel(Math.max(-3, win.webContents.getZoomLevel() - 0.5)); e.preventDefault(); }
-    else if (input.control && k === '0' && !input.alt) { win.webContents.setZoomLevel(0); e.preventDefault(); }
   });
   win.webContents.on('render-process-gone', () => { if (!quitting) setTimeout(() => win && !win.isDestroyed() && win.reload(), 800); });
 }
@@ -378,6 +397,7 @@ function refreshTrayMenu() {
   const auto = global.baibaoDesktop.getAutostart();
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开百宝匣', click: () => showWindow() },
+    { label: '快速搜索', click: () => onKey('quicksearch') },
     { label: '截图识字', visible: process.platform === 'win32', click: () => trayOcr() },
     { type: 'separator' },
     { label: '开机自动启动', type: 'checkbox', checked: auto, visible: global.baibaoDesktop.autostartSupported(), click: item => { global.baibaoDesktop.setAutostart(item.checked); refreshTrayMenu(); } },
@@ -445,6 +465,11 @@ function registerKeys() {
 
 function onKey(cmd) {
   if (cmd === 'show') return toggleWindow();
+  if (cmd === 'quicksearch') {
+    showWindow();
+    setTimeout(() => send('quicksearch'), 60);
+    return;
+  }
   if (cmd === 'boss') {
     // 老板键：马上藏起来；在私密区里就顺便锁上
     send('boss');
@@ -492,6 +517,14 @@ ipcMain.handle('baibao:set-close-mode', (e, mode) => {
 });
 
 ipcMain.handle('baibao:open-data-dir', () => { shell.openPath(DATA); return { ok: true }; });
+
+ipcMain.on('baibao:zoom', (_e, dir) => {
+  if (!win || win.isDestroyed()) return;
+  const cur = win.webContents.getZoomLevel();
+  if (dir === 'in') win.webContents.setZoomLevel(Math.min(5, cur + 0.5));
+  else if (dir === 'out') win.webContents.setZoomLevel(Math.max(-3, cur - 0.5));
+  else if (dir === 'reset') win.webContents.setZoomLevel(0);
+});
 
 // 从随身口袋拖文件出去：交给系统拖放，拖到桌面、文件夹、QQ、浏览器上传框都行
 ipcMain.on('baibao:drag-out', (e, name) => {

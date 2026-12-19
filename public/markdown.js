@@ -4,44 +4,60 @@
   const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
   function safeUrl(u) {
-    u = u.trim();
-    if (/^(https?:|mailto:|\/|\.\/|#)/i.test(u) || !/^[a-z][a-z0-9+.-]*:/i.test(u)) return u;
+    const clean = String(u ?? '').replace(/[\u0000-\u001f\u007f]+/g, '').trim();
+    if (!clean || clean.startsWith('//')) return '#';
+    if (/^(?:https?:\/\/|mailto:|#)/i.test(clean)) return clean;
+    if (/^\/(?!\/)/.test(clean) || /^\.\.?\//.test(clean)) return clean;
+    if (!clean.split(/[/?#]/, 1)[0].includes(':')) return clean;
     return '#';
   }
 
+  function fmtStyle(s) {
+    return s
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+      .replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  }
+
   function inline(text) {
+    text = String(text ?? '');
+    let mk = 'BBXPH';
+    while (text.includes(mk)) mk += 'X';
     const codes = [];
-    let s = text.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+    const htmls = [];
+    const stash = html => { htmls.push(html); return `${mk}H${htmls.length - 1}${mk}`; };
+    let s = text.replace(/`([^`]+)`/g, (_, c) => {
+      codes.push(`<code>${esc(c)}</code>`);
+      return `${mk}C${codes.length - 1}${mk}`;
+    });
     s = esc(s);
-    // 此时 s 已经转义过，URL 里不会再有引号或尖括号
-    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, u) => `<img src="${safeUrl(u)}" alt="${alt}" loading="lazy">`);
+    // 此时 s 已经转义过，URL 里不会再有引号或尖括号；先抽出标签占位，避免后续粗体/斜体/裸网址改写属性值
+    s = s.replace(/\[\[([^\]|\n]+)(?:\|([^\]|\n]+))?\]\]/g, (_, target, alias) => {
+      const t = target.trim();
+      if (!t) return _;
+      const label = (alias ? alias.trim() : t);
+      return stash(`<a class="wikilink" href="#memory/${encodeURIComponent(t)}" data-wikilink="${t}">${label}</a>`);
+    });
+    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, u) => stash(`<img src="${safeUrl(u)}" alt="${alt}" loading="lazy">`));
     s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => {
       const url = safeUrl(u);
       let plain = url;
       try { plain = decodeURI(url); } catch {}
       const ext = /^https?:/i.test(url) || plain.startsWith('/记忆区/资料/');
-      return `<a href="${url}"${ext ? ' target="_blank" rel="noopener"' : ''}>${t}</a>`;
+      return stash(`<a href="${url}"${ext ? ' target="_blank" rel="noopener"' : ''}>${fmtStyle(t)}</a>`);
     });
-    // 裸网址自动变成链接：只处理标签外面的文字，跳过标签内部（属性值）和已有链接的文字，
-    // 否则图片 alt 里的网址会被改写、把属性的引号提前关掉
-    let inA = 0;
-    s = s.split(/(<[^>]*>)/).map((part, i) => {
-      if (i % 2) {
-        if (/^<a[\s>]/i.test(part)) inA++;
-        else if (/^<\/a>/i.test(part)) inA = Math.max(0, inA - 1);
-        return part;
-      }
-      if (inA) return part;
-      return part.replace(/(^|[^\w/])(https?:\/\/[^\s<，。；！？、）】」]+)/g, (_, pre, u) => {
-        const tail = /[.,;:!?)]+$/.exec(u);
-        const url = tail ? u.slice(0, -tail[0].length) : u;
-        return `${pre}<a href="${url}" target="_blank" rel="noopener">${url}</a>${tail ? tail[0] : ''}`;
-      });
-    }).join('');
-    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    s = s.replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>');
-    s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-    s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[i])}</code>`);
+    s = s.replace(/(^|[^\w/])(https?:\/\/[^\s<，。；！？、）】」]+)/g, (_, pre, u) => {
+      const tail = /[.,;:!?)]+$/.exec(u);
+      const url = tail ? u.slice(0, -tail[0].length) : u;
+      return `${pre}${stash(`<a href="${url}" target="_blank" rel="noopener">${url}</a>`)}${tail ? tail[0] : ''}`;
+    });
+    s = fmtStyle(s);
+    const hRe = new RegExp(`${mk}H(\\d+)${mk}`, 'g');
+    const cRe = new RegExp(`${mk}C(\\d+)${mk}`, 'g');
+    // 两遍还原，支持 [![alt](img)](url) 这类嵌套标签
+    s = s.replace(hRe, (_, i) => htmls[Number(i)] ?? '');
+    s = s.replace(hRe, (_, i) => htmls[Number(i)] ?? '');
+    s = s.replace(cRe, (_, i) => codes[Number(i)] ?? '');
     return s;
   }
 
@@ -58,15 +74,17 @@
   const LIST_RE = /^(\s*)([-*+]|\d+[.)])\s+/;
   const indentOf = l => l.replace(/\t/g, '    ').match(/^\s*/)[0].length;
 
-  function itemHtml(text, children) {
+  function itemHtml(text, children, state) {
     const task = /^\[( |x|X)\]\s+/.exec(text);
     if (task) {
-      return `<li class="task"><span class="box${task[1] === ' ' ? '' : ' done'}" aria-hidden="true"></span><span>${inline(text.slice(task[0].length))}${children}</span></li>`;
+      const done = task[1] !== ' ';
+      const idx = state.taskIdx++;
+      return `<li class="task"><button type="button" class="box${done ? ' done' : ''}" data-task-idx="${idx}" role="checkbox" aria-checked="${done}" aria-label="${done ? '已完成' : '未完成'}"></button><span>${inline(text.slice(task[0].length))}${children}</span></li>`;
     }
     return `<li>${inline(text)}${children}</li>`;
   }
 
-  function parseList(lines, i) {
+  function parseList(lines, i, state) {
     const first = lines[i];
     const base = indentOf(first);
     const ordered = /^\s*\d/.test(first);
@@ -90,7 +108,7 @@
         items.push(cur);
         i++;
       } else if (m && ind > base && cur) {
-        const sub = parseList(lines, i);
+        const sub = parseList(lines, i, state);
         cur.children += sub.html;
         i = sub.next;
       } else if (!m && ind > base && cur) {
@@ -98,15 +116,15 @@
         i++;
       } else break;
     }
-    const lis = items.map(it => itemHtml(it.text, it.children)).join('');
+    const lis = items.map(it => itemHtml(it.text, it.children, state)).join('');
     return {
       html: ordered ? `<ol${startNum > 1 ? ` start="${startNum}"` : ''}>${lis}</ol>` : `<ul>${lis}</ul>`,
       next: i,
     };
   }
 
-  function render(src) {
-    const lines = src.replace(/\r\n?/g, '\n').split('\n');
+  function render(src, state = { taskIdx: 0 }) {
+    const lines = String(src ?? '').replace(/\r\n?/g, '\n').split('\n');
     const out = [];
     let i = 0;
     while (i < lines.length) {
@@ -132,7 +150,7 @@
       if (/^>/.test(line)) {
         const buf = [];
         while (i < lines.length && /^>/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ''));
-        out.push(`<blockquote>${render(buf.join('\n'))}</blockquote>`);
+        out.push(`<blockquote>${render(buf.join('\n'), state)}</blockquote>`);
         continue;
       }
       if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
@@ -142,7 +160,7 @@
         continue;
       }
       if (LIST_RE.test(line)) {
-        const r = parseList(lines, i);
+        const r = parseList(lines, i, state);
         out.push(r.html);
         i = r.next;
         continue;
@@ -155,5 +173,47 @@
     return out.join('\n');
   }
 
-  window.renderMarkdown = render;
+  const TASK_LINE_RE = /^((?:\s*>\s?)*\s*[-*+]\s+)\[( |x|X)\](\s+)(.*)$/;
+
+  function extractTasks(md) {
+    const lines = String(md ?? '').replace(/\r\n?/g, '\n').split('\n');
+    const tasks = [];
+    let inCode = false;
+    let idx = 0;
+    for (const line of lines) {
+      if (/^(?:\s*>\s?)*```/.test(line)) { inCode = !inCode; continue; }
+      if (inCode) continue;
+      const m = TASK_LINE_RE.exec(line);
+      if (!m) continue;
+      tasks.push({ idx: idx++, done: m[2] !== ' ', text: m[4].trim() });
+    }
+    return tasks;
+  }
+
+  function toggleTask(md, targetIdx) {
+    const raw = String(md ?? '');
+    const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+    const lines = raw.split(/\r\n|\n|\r/);
+    let inCode = false;
+    let idx = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^(?:\s*>\s?)*```/.test(lines[i])) { inCode = !inCode; continue; }
+      if (inCode) continue;
+      const m = TASK_LINE_RE.exec(lines[i]);
+      if (!m) continue;
+      if (idx === targetIdx) {
+        const nextDone = m[2] === ' ';
+        lines[i] = `${m[1]}[${nextDone ? 'x' : ' '}]${m[3]}${m[4]}`;
+        return { ok: true, done: nextDone, text: lines.join(eol) };
+      }
+      idx++;
+    }
+    return { ok: false, done: false, text: raw };
+  }
+
+  if (typeof window !== 'undefined') {
+    window.renderMarkdown = render;
+    window.bbMd = { render, toggleTask, extractTasks };
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { render, inline, safeUrl, toggleTask, extractTasks };
 })();

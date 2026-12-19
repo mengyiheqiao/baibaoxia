@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; frame-src blob:; connect-src https://api.github.com http://127.0.0.1:*; base-uri 'none'; form-action 'none';">
 <title>末影箱网页版</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='6' width='26' height='22' rx='2' fill='%23233a5a'/%3E%3Crect x='3' y='6' width='26' height='7' fill='%23142338'/%3E%3Ccircle cx='16' cy='20' r='3' fill='%2392e0d0'/%3E%3C/svg%3E">
 <style>
@@ -52,7 +53,24 @@ ul.list li .name { display: block; overflow: hidden; text-overflow: ellipsis; wh
 ul.list li small { color: var(--muted); }
 .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 16px; text-align: center; color: var(--muted); margin: 12px 0; }
 .drop.over { border-color: var(--accent); color: var(--ink); }
-.note-view { white-space: pre-wrap; word-break: break-word; background: var(--page); border: 1px solid var(--line); border-radius: 8px; padding: 14px; max-height: 70vh; overflow: auto; }
+.note-view { word-break: break-word; background: var(--page); border: 1px solid var(--line); border-radius: 8px; padding: 14px; max-height: 70vh; overflow: auto; }
+.note-view h1, .note-view h2, .note-view h3, .note-view h4 { margin: 1.1em 0 .4em; line-height: 1.4; }
+.note-view h1:first-child, .note-view h2:first-child { margin-top: 0; }
+.note-view p, .note-view ul, .note-view ol { margin: .5em 0; }
+.note-view ul, .note-view ol { padding-left: 1.4em; }
+.note-view li.task { list-style: none; margin-left: -1.1em; }
+.note-view pre { margin: .6em 0; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; overflow: auto; font-size: 13px; }
+.note-view code { font-family: Consolas, monospace; font-size: .92em; background: var(--surface); padding: 1px 4px; border-radius: 4px; }
+.note-view pre code { background: none; padding: 0; }
+.note-view blockquote { margin: .6em 0; padding: .2em 1em; border-left: 3px solid var(--line); color: var(--muted); }
+.note-view table { border-collapse: collapse; margin: .6em 0; font-size: 13px; }
+.note-view th, .note-view td { border: 1px solid var(--line); padding: 5px 8px; }
+.preview-box { margin-top: 12px; padding: 10px; background: var(--page); border: 1px solid var(--line); border-radius: 8px; }
+.preview-box img { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; border-radius: 4px; }
+.preview-box iframe { display: block; width: 100%; height: 70vh; border: 0; background: #fff; border-radius: 4px; }
+.note-editor { display: grid; gap: 8px; margin-top: 12px; padding: 12px; background: var(--page); border: 1px solid var(--line); border-radius: 8px; }
+.note-editor textarea { min-height: 240px; font-size: 14px; line-height: 1.6; }
+#box-q { margin-top: 10px; }
 .warn { background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 8px; padding: 8px 12px; font-size: 13px; }
 .err { color: var(--err); }
 .status { font-size: 13px; color: var(--muted); min-height: 1.6em; }
@@ -83,6 +101,7 @@ a { color: var(--accent); }
   <section id="app" hidden>
     <div class="card" style="padding:12px 16px">
       <div class="row"><span>已打开 <b id="repo-name"></b></span><span style="flex:1"></span><button id="refresh">刷新</button><button id="logout">关上</button></div>
+      <input type="text" id="box-q" placeholder="搜口袋文件、说明、资料、工具…" autocomplete="off">
       <div class="status" id="status"></div>
     </div>
     <nav class="tabs">
@@ -93,6 +112,7 @@ a { color: var(--accent); }
     <div class="card" id="tab-pocket">
       <div class="drop" id="drop">把文件拖到这里放进口袋，或者 <button class="link" id="pick">选文件</button><input type="file" id="file" multiple hidden></div>
       <ul class="list" id="pocket-list"></ul>
+      <div id="pocket-preview" hidden></div>
     </div>
     <div class="card" id="tab-memory" hidden>
       <div id="memory-body"></div>
@@ -108,15 +128,102 @@ a { color: var(--accent); }
 <script>
 'use strict';
 (function () {
-  // 只认 GitHub；测试时可以指到本机的假服务器（只认 127.0.0.1，免得被人用链接骗走令牌）
-  const apiParam = new URLSearchParams(location.search).get('api') || '';
+  // 只认 GitHub；仅在本机打开时允许测试参数指到 127.0.0.1 的假服务器，免得被人用链接骗走令牌
+  const isLocalHost = location.protocol === 'file:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+  const apiParam = isLocalHost ? (new URLSearchParams(location.search).get('api') || '') : '';
   const API = /^http:\/\/127\.0\.0\.1:\d+$/.test(apiParam) ? apiParam : 'https://api.github.com';
+  const safeHttpUrl = u => {
+    const s = String(u || '').replace(/[\u0000-\u001f\u007f]+/g, '').trim();
+    return /^https?:\/\//i.test(s) ? s : '';
+  };
+  const validRepo = r => typeof r === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r) && !r.split('/').some(s => s === '.' || s === '..');
+  const validScrypt = (N, r, p) => Number.isInteger(N) && N >= 1024 && N <= (1 << 18) && (N & (N - 1)) === 0
+    && Number.isInteger(r) && r >= 1 && r <= 16
+    && Number.isInteger(p) && p >= 1 && p <= 8
+    && N * r * p <= (1 << 21);
   const CHUNK = 25 * 1024 * 1024;
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const enc = new TextEncoder(), dec = new TextDecoder();
   const fmtSize = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
   const fmtDate = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+  const PREVIEW_MIME = n => {
+    const ext = (String(n || '').match(/\.([a-z0-9]+)$/i) || [])[1];
+    if (!ext) return '';
+    return ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf' })[ext.toLowerCase()] || '';
+  };
+  function renderMdSafe(src) {
+    const safeUrl = u => {
+      const clean = String(u ?? '').replace(/[\u0000-\u001f\u007f]+/g, '').trim();
+      if (!clean || clean.startsWith('//')) return '#';
+      if (/^(?:https?:\/\/|mailto:|#)/i.test(clean)) return clean;
+      return '#';
+    };
+    const fmt = t => {
+      let mk = 'BXPH';
+      while (t.includes(mk)) mk += 'X';
+      const codes = [], htmls = [];
+      let s = String(t ?? '').replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${esc(c)}</code>`); return `${mk}C${codes.length - 1}${mk}`; });
+      s = esc(s);
+      s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, lbl, u) => { htmls.push(`<a href="${safeUrl(u)}" target="_blank" rel="noopener">${lbl}</a>`); return `${mk}H${htmls.length - 1}${mk}`; });
+      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>').replace(/~~([^~]+)~~/g, '<del>$1</del>');
+      s = s.replace(new RegExp(`${mk}H(\\d+)${mk}`, 'g'), (_, i) => htmls[Number(i)] || '');
+      s = s.replace(new RegExp(`${mk}C(\\d+)${mk}`, 'g'), (_, i) => codes[Number(i)] || '');
+      return s;
+    };
+    const lines = String(src ?? '').replace(/\r\n?/g, '\n').split('\n');
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const l = lines[i];
+      let m;
+      if (/^\s*$/.test(l)) { i++; continue; }
+      if (/^```/.test(l)) {
+        const buf = []; i++;
+        while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
+        i++; out.push(`<pre><code>${esc(buf.join('\n'))}</code></pre>`); continue;
+      }
+      if ((m = /^(#{1,4})\s+(.*)$/.exec(l))) { out.push(`<h${m[1].length}>${fmt(m[2])}</h${m[1].length}>`); i++; continue; }
+      if (/^(-{3,}|\*{3,})\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
+      if (/^>/.test(l)) {
+        const buf = [];
+        while (i < lines.length && /^>/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ''));
+        out.push(`<blockquote>${renderMdSafe(buf.join('\n'))}</blockquote>`); continue;
+      }
+      if (/^\s*\|/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+        const rows = [];
+        while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++].replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(c => c.trim()));
+        out.push(`<table><thead><tr>${rows[0].map(c => `<th>${fmt(c)}</th>`).join('')}</tr></thead><tbody>${rows.slice(2).map(r => `<tr>${r.map(c => `<td>${fmt(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+        continue;
+      }
+      if (/^\s*[-*+]\s+/.test(l)) {
+        const items = [];
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          const body = lines[i++].replace(/^\s*[-*+]\s+/, '');
+          const tm = /^\[( |x|X)\]\s+(.*)$/.exec(body);
+          if (tm) items.push(`<li class="task">${tm[1] === ' ' ? '☐' : '☑'} ${fmt(tm[2])}</li>`);
+          else items.push(`<li>${fmt(body)}</li>`);
+        }
+        out.push(`<ul>${items.join('')}</ul>`); continue;
+      }
+      if (/^\s*\d+[.)]\s+/.test(l)) {
+        const items = [];
+        while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) items.push(`<li>${fmt(lines[i++].replace(/^\s*\d+[.)]\s+/, ''))}</li>`);
+        out.push(`<ol>${items.join('')}</ol>`); continue;
+      }
+      const buf = [];
+      while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^(#{1,4}\s|```|>|\s*([-*+]|\d+[.)])\s+|\s*\|)/.test(lines[i])) buf.push(lines[i++]);
+      if (!buf.length) buf.push(lines[i++]);
+      out.push(`<p>${buf.map(fmt).join('<br>')}</p>`);
+    }
+    return out.join('\n');
+  }
+  let previewUrl = '';
+  function clearPreview() {
+    if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = ''; }
+    const p1 = $('#pocket-preview'); if (p1) { p1.hidden = true; p1.innerHTML = ''; }
+    const p2 = $('#mem-preview'); if (p2) { p2.hidden = true; p2.innerHTML = ''; }
+  }
 
   // ---------------------------------------------------------------- scrypt（浏览器没有自带，自己算；和百宝匣里的结果一模一样）
   async function pbkdf2(pass, salt, len) {
@@ -273,12 +380,17 @@ a { color: var(--accent); }
     const m = /BBX1\.([A-Za-z0-9_-]+)/.exec(code.replace(/\s+/g, ''));
     if (!m) return null;
     const buf = b64url(m[1]);
+    if (buf.length < 44) return null;
     const k = await aesKey(await scrypt(pw, buf.subarray(0, 16), 1 << 15, 8, 1, 32, f => loginStatus(`正在解开连接码…${Math.round(f * 100)}%`)));
-    try { const j = JSON.parse(dec.decode(await decrypt(k, buf.subarray(16)))); return j.repo && j.token ? j : null; } catch { return null; }
+    try {
+      const j = JSON.parse(dec.decode(await decrypt(k, buf.subarray(16))));
+      return j && validRepo(j.repo) && typeof j.token === 'string' && j.token.trim() ? { repo: j.repo, token: j.token.trim() } : null;
+    } catch { return null; }
   }
 
   $('#go').addEventListener('click', async () => {
     const btn = $('#go'); btn.disabled = true;
+    $('#login-status').classList.remove('err');
     try {
       const pw = $('#pw').value;
       if (pw.length < 6) throw new Error('箱子密码至少 6 位。');
@@ -290,7 +402,7 @@ a { color: var(--accent); }
       } else {
         repo = $('#repo').value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, '');
         token = $('#token').value.trim();
-        if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('仓库填"用户名/仓库名"。');
+        if (!validRepo(repo)) throw new Error('仓库填"用户名/仓库名"。');
         if (!token) throw new Error('还没填令牌。');
       }
       S = { repo, token };
@@ -301,7 +413,13 @@ a { color: var(--accent); }
       const se = entries.find(x => x.path === 'box-salt.json');
       if (!se) throw new Error('这个仓库还不是末影箱。');
       const salt = JSON.parse(dec.decode(await getBlob(se.sha)));
-      const raw = await scrypt(pw, b64.from(salt.salt), salt.N || 32768, salt.r || 8, salt.p || 1, 32, f => loginStatus(`正在算钥匙…${Math.round(f * 100)}%`));
+      const sN = salt.N === undefined ? 32768 : salt.N;
+      const sR = salt.r === undefined ? 8 : salt.r;
+      const sP = salt.p === undefined ? 1 : salt.p;
+      if (!salt || typeof salt.salt !== 'string' || typeof salt.check !== 'string' || !validScrypt(sN, sR, sP)) {
+        throw new Error('末影箱的加密参数异常，已拒绝打开。');
+      }
+      const raw = await scrypt(pw, b64.from(salt.salt), sN, sR, sP, 32, f => loginStatus(`正在算钥匙…${Math.round(f * 100)}%`));
       S.key = await aesKey(raw);
       try { if (dec.decode(await decrypt(S.key, b64.from(salt.check))) !== 'baibaoxia-box-v1') throw 0; } catch { throw new Error('箱子密码不对。'); }
       loginStatus('正在打开…');
@@ -317,12 +435,15 @@ a { color: var(--accent); }
       $('#login-status').classList.add('err');
     } finally { btn.disabled = false; }
   });
-  $('#logout').addEventListener('click', () => { S = null; location.reload(); });
+  $('#logout').addEventListener('click', () => { clearPreview(); S = null; location.reload(); });
   $('#refresh').addEventListener('click', async () => { status('刷新中…'); try { await loadManifest(); render(); status(''); } catch (e) { status(e.message); } });
+  $('#box-q').addEventListener('input', () => render());
 
   // ---------------------------------------------------------------- 三个页签
   let tab = 'pocket';
+  let noteEditor = null; // { key, title, text, isNew }
   document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => {
+    clearPreview();
     tab = b.dataset.tab;
     document.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('on', x === b));
     for (const k of ['pocket', 'memory', 'tools']) $('#tab-' + k).hidden = k !== tab;
@@ -332,35 +453,47 @@ a { color: var(--accent); }
 
   function render() {
     if (!S || !S.man) return;
-    const pocket = live('pocket/').sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+    const kw = ($('#box-q') && $('#box-q').value || '').trim().toLowerCase();
+    const match = s => !kw || String(s || '').toLowerCase().includes(kw);
+
+    const pocket = live('pocket/').filter(f => match(f.name)).sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
     $('#pocket-list').innerHTML = pocket.length ? pocket.map(f => `<li data-key="${esc(f.key)}">
       <span class="main"><span class="name">${esc(f.name)}</span><small>${fmtSize(f.size)} · ${fmtDate(f.mtime || f.at)}${f.by ? ' · 来自' + esc(f.by) : ''}</small></span>
-      <button data-act="dl">下载</button><button class="link danger" data-act="del">删除</button></li>`).join('') : '<li class="empty">口袋是空的。</li>';
+      ${PREVIEW_MIME(f.name) ? '<button data-act="preview" data-box="pocket">预览</button>' : ''}
+      <button data-act="dl">下载</button><button class="link danger" data-act="del">删除</button></li>`).join('') : `<li class="empty">${kw ? '没找到匹配的文件。' : '口袋是空的。'}</li>`;
 
-    const notes = live('memory/').filter(f => !f.name.includes('/') && /\.md$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-    const files = live('memory/资料/').filter(f => !f.name.includes('/'));
-    $('#memory-body').innerHTML = notes.length || files.length ? `
-      <h3 style="margin:0 0 6px">说明</h3>
-      <ul class="list">${notes.map(f => `<li data-key="${esc(f.key)}"><span class="main"><span class="name">${esc(f.name.replace(/\.md$/i, ''))}</span></span><button data-act="view">看</button></li>`).join('') || '<li class="empty">没有说明。</li>'}</ul>
+    const notes = live('memory/').filter(f => !f.name.includes('/') && /\.md$/i.test(f.name) && match(f.name)).sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+    const files = live('memory/资料/').filter(f => !f.name.includes('/') && match(f.name));
+    const edHtml = noteEditor ? `<div class="note-editor" id="note-editor">
+        <b>${noteEditor.isNew ? '新建说明' : '编辑说明'}</b>
+        <input type="text" id="ne-title" value="${esc(noteEditor.title)}" placeholder="说明标题" ${noteEditor.isNew ? '' : 'readonly'}>
+        <textarea id="ne-text" placeholder="写点什么（支持 Markdown）">${esc(noteEditor.text)}</textarea>
+        <div class="row"><button class="primary" data-act="save-note">保存并同步</button><button data-act="cancel-note">取消</button></div>
+      </div>` : '';
+    $('#memory-body').innerHTML = `
+      <div class="row" style="margin:0 0 6px"><h3 style="margin:0">说明</h3><span style="flex:1"></span><button data-act="new-note">＋ 新建说明</button></div>
+      ${edHtml}
+      <ul class="list">${notes.map(f => `<li data-key="${esc(f.key)}"><span class="main"><span class="name">${esc(f.name.replace(/\.md$/i, ''))}</span></span><button data-act="view">看</button><button data-act="edit-note">编辑</button></li>`).join('') || `<li class="empty">${kw ? '没找到匹配的说明。' : '没有说明。点右上角"新建说明"就能写一篇同步回家。'}</li>`}</ul>
       <div id="note-view" hidden></div>
       <h3 style="margin:18px 0 6px">资料</h3>
-      <ul class="list">${files.map(f => `<li data-key="${esc(f.key)}"><span class="main"><span class="name">${esc(f.name)}</span><small>${fmtSize(f.size)}</small></span><button data-act="dl">下载</button></li>`).join('') || '<li class="empty">没有资料。</li>'}</ul>`
-      : '<p class="empty">末影箱里没有记忆区。在百宝匣的 口袋 → 末影箱设置 里打开"同步记忆区"。</p>';
+      <ul class="list">${files.map(f => `<li data-key="${esc(f.key)}"><span class="main"><span class="name">${esc(f.name)}</span><small>${fmtSize(f.size)}</small></span>${PREVIEW_MIME(f.name) ? '<button data-act="preview" data-box="mem">预览</button>' : ''}<button data-act="dl">下载</button></li>`).join('') || `<li class="empty">${kw ? '没找到匹配的资料。' : '没有资料。'}</li>`}</ul>
+      <div id="mem-preview" hidden></div>`;
 
-    const tools = (S.man.docs['cfg/tools'] || {}).json || [];
+    const tools = ((S.man.docs['cfg/tools'] || {}).json || []).filter(t => match(t['名字']) || match(t['一句话']) || match(t['类型']));
     const clean = n => String(n).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').replace(/^\.+/, '').trim().slice(0, 80);
     $('#tools-body').innerHTML = tools.length ? `<ul class="list">${tools.map(t => {
       const carry = t['带走'] || {};
       const kitKey = carry['安装包'] ? `kit/${clean(t['名字'])}/${carry['安装包']}` : '';
       const kit = kitKey && S.man.files[kitKey] && !S.man.files[kitKey].deleted ? S.man.files[kitKey] : null;
-      const url = t['类型'] === '网址' ? t['网址'] : '';
+      const url = t['类型'] === '网址' ? safeHttpUrl(t['网址']) : '';
+      const dlUrl = safeHttpUrl(carry['下载']);
       return `<li data-key="${esc(kitKey)}"><span>${esc(t['图标'] && !/^图标\//.test(t['图标']) ? t['图标'] : '◻')}</span>
         <span class="main"><span class="name">${esc(t['名字'])}</span><small>${esc(t['类型'] || '')}${t['一句话'] ? ' · ' + esc(t['一句话']) : ''}</small></span>
         ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">打开</a>` : ''}
-        ${carry['下载'] ? `<a href="${esc(carry['下载'])}" target="_blank" rel="noopener">下载页</a>` : ''}
+        ${dlUrl ? `<a href="${esc(dlUrl)}" target="_blank" rel="noopener">下载页</a>` : ''}
         ${kit ? `<button data-act="dl" title="${esc(carry['安装包'])}">安装包 ${fmtSize(kit.size)}</button>` : ''}
       </li>`;
-    }).join('')}</ul>` : '<p class="empty">末影箱里没有工具。在百宝匣的 口袋 → 末影箱设置 里打开"同步工具"。</p>';
+    }).join('')}</ul>` : `<p class="empty">${kw ? '没找到匹配的工具。' : '末影箱里没有工具。在百宝匣的 口袋 → 末影箱设置 里打开"同步工具"。'}</p>`;
   }
 
   document.addEventListener('click', async e => {
@@ -373,15 +506,70 @@ a { color: var(--accent); }
         b.disabled = true;
         saveBlob(await fetchFile(f, key.split('/').pop()), key.split('/').pop());
         status('');
+      } else if (b.dataset.act === 'preview' && f) {
+        b.disabled = true;
+        const name = key.split('/').pop();
+        const mime = PREVIEW_MIME(name);
+        const blob = await fetchFile(f, name);
+        clearPreview();
+        previewUrl = URL.createObjectURL(new Blob([await blob.arrayBuffer()], { type: mime }));
+        const target = $(b.dataset.box === 'mem' ? '#mem-preview' : '#pocket-preview');
+        target.hidden = false;
+        const inner = mime === 'application/pdf'
+          ? `<iframe src="${previewUrl}" title="${esc(name)}"></iframe>`
+          : `<img src="${previewUrl}" alt="${esc(name)}">`;
+        target.innerHTML = `<div class="preview-box"><div class="row" style="margin-bottom:8px"><b>${esc(name)}</b><span style="flex:1"></span><button data-act="close-preview">收起</button></div>${inner}</div>`;
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        status('（仅在当前浏览器内存中预览，未保存到硬盘）');
+      } else if (b.dataset.act === 'close-preview') {
+        clearPreview();
+        status('');
       } else if (b.dataset.act === 'view' && f) {
         const text = await (await fetchFile(f, key.split('/').pop())).text();
         const v = $('#note-view');
         v.hidden = false;
-        v.innerHTML = `<div class="row" style="margin:12px 0 6px"><b>${esc(key.split('/').pop().replace(/\.md$/i, ''))}</b><span style="flex:1"></span><button data-act="close-note">收起</button></div><div class="note-view">${esc(text)}</div>`;
+        const name = key.split('/').pop().replace(/\.md$/i, '');
+        v.innerHTML = `<div class="row" style="margin:12px 0 6px" data-key="${esc(key)}"><b>${esc(name)}</b><span style="flex:1"></span><button data-act="edit-note">编辑</button><button data-act="close-note">收起</button></div><div class="note-view">${renderMdSafe(text)}</div>`;
         v.scrollIntoView({ behavior: 'smooth', block: 'start' });
         status('');
       } else if (b.dataset.act === 'close-note') {
         $('#note-view').hidden = true;
+      } else if (b.dataset.act === 'new-note') {
+        noteEditor = { key: '', title: '', text: '# \n标签: \n\n', isNew: true };
+        render();
+        const ti = $('#ne-title'); if (ti) ti.focus();
+      } else if (b.dataset.act === 'edit-note' && f) {
+        b.disabled = true;
+        const text = await (await fetchFile(f, key.split('/').pop())).text();
+        const title = key.split('/').pop().replace(/\.md$/i, '');
+        noteEditor = { key, title, text, isNew: false };
+        render();
+        const ta = $('#ne-text'); if (ta) ta.focus();
+        status('');
+      } else if (b.dataset.act === 'cancel-note') {
+        noteEditor = null;
+        render();
+      } else if (b.dataset.act === 'save-note' && noteEditor) {
+        const rawTitle = ($('#ne-title') && $('#ne-title').value || '').trim();
+        const name = rawTitle.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').replace(/^\.+/, '').trim().slice(0, 80);
+        if (!name) { status('先写个标题。'); return; }
+        let text = $('#ne-text') ? $('#ne-text').value : '';
+        if (!text.trim()) text = `# ${name}\n标签: \n\n`;
+        else if (noteEditor.isNew && /^#\s*$/m.test(text)) text = text.replace(/^#\s*$/m, `# ${name}`);
+        b.disabled = true;
+        status('正在加密保存说明…');
+        const buf = enc.encode(text);
+        const hash = hex(await crypto.subtle.digest('SHA-256', buf));
+        const id = randHex(8);
+        const p = `o/${id}-0`;
+        const s = await putBlob(await encrypt(S.key, buf));
+        const targetKey = noteEditor.isNew ? `memory/${name}.md` : noteEditor.key;
+        await commitChange(man => {
+          man.files[targetKey] = { id, size: buf.length, mtime: Date.now(), hash, chunks: [{ p, s }], by: '网页版', at: Date.now() };
+        }, [{ path: p, mode: '100644', type: 'blob', sha: s }], noteEditor.isNew ? '网页版新建说明' : '网页版修改说明');
+        noteEditor = null;
+        status(`已保存并同步：${name}`);
+        render();
       } else if (b.dataset.act === 'del' && f) {
         const name = key.slice('pocket/'.length);
         if (!confirm(`从末影箱里删掉"${name}"？连着末影箱的电脑上也会删掉（会先放进回收站）。`)) return;

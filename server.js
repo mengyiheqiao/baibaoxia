@@ -4,16 +4,20 @@
 
 'use strict';
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { spawn, exec } = require('child_process');
+const { spawn, execFile } = require('child_process');
+const mdLib = require('./public/markdown.js');
 
 // CODE：程序文件所在的地方；ROOT：你的数据（记忆区、工具、设置）所在的地方。
 // 网页版两个是同一个文件夹；桌面版的数据放在百宝匣.exe 旁边，程序在 resources 里面。
 const CODE = __dirname;
 const ROOT = process.env.BAIBAO_DATA ? path.resolve(process.env.BAIBAO_DATA) : __dirname;
 const DESKTOP = global.baibaoDesktop || null;
-const VERSION = '0.20.2';
+const VERSION = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(CODE, 'package.json'), 'utf8')).version || '0.0.0'; } catch { return '0.0.0'; }
+})();
 const PORT = Number(process.env.BAIBAO_PORT) || 3456;
 const HOST = '127.0.0.1';
 const TOOLS_FILE = path.join(ROOT, 'tools.json');
@@ -188,10 +192,15 @@ function toolFromForm(f, keep = {}) {
   raw['类型'] = TYPE_LABEL[type];
   if (s(f.desc)) raw['一句话'] = s(f.desc);
 
-  const fixUrl = u => (u && !/^[a-z]+:\/\//i.test(u) ? 'http://' + u : u);
+  const fixUrl = u => {
+    const clean = String(u || '').replace(/[\u0000-\u001f\u007f]+/g, '').trim();
+    if (!clean) return '';
+    return /^[a-z][a-z0-9+.-]*:/i.test(clean) ? clean : 'http://' + clean;
+  };
+  const httpUrl = u => safeHttpUrl(fixUrl(u));
   if (type === 'link') {
-    const url = fixUrl(s(f.url));
-    if (!url) return { error: '请填写网址。' };
+    const url = httpUrl(s(f.url));
+    if (!url) return { error: '请填写有效的 http:// 或 https:// 网址。' };
     raw['网址'] = url;
   }
   if (type === 'folder') {
@@ -205,22 +214,32 @@ function toolFromForm(f, keep = {}) {
   if (type === 'service') {
     if (!s(f.folder)) return { error: '请填写项目文件夹。' };
     if (!s(f.start)) return { error: '请填写启动命令（可以先点"自动识别"）。' };
-    if (!s(f.url)) return { error: '请填写启动后要打开的网址（可以先点"自动识别"）。' };
+    const url = httpUrl(s(f.url));
+    if (!url) return { error: '请填写启动后要打开的有效 http:// 或 https:// 网址（可以先点"自动识别"）。' };
     raw['文件夹'] = s(f.folder).replace(/^"|"$/g, '');
     raw['启动命令'] = s(f.start);
-    raw['网址'] = fixUrl(s(f.url));
-    if (s(f.health)) raw['就绪检查'] = fixUrl(s(f.health));
+    raw['网址'] = url;
+    if (s(f.health)) {
+      const h = httpUrl(s(f.health));
+      if (!h) return { error: '就绪检查必须是有效的 http:// 或 https:// 网址。' };
+      raw['就绪检查'] = h;
+    }
     if (s(f.setupMissing) && s(f.setupRun)) raw['缺少时先运行'] = { '缺少': s(f.setupMissing), '运行': s(f.setupRun) };
     // 从 GitHub 收编来的，记下来源和版本，以后可以检查更新
     if (s(f.source)) raw['来源'] = s(f.source);
     if (s(f.version)) raw['版本'] = s(f.version);
   }
   if (type === 'combo') {
-    const steps = (Array.isArray(f.steps) ? f.steps : []).map(st => {
-      if (st.kind === 'wait') return { '类型': '等待', '秒': Math.min(120, Math.max(1, Number(st.seconds) || 3)) };
-      if (st.kind === 'url') return s(st.url) ? { '类型': '网址', '网址': s(st.url) } : null;
-      return s(st.name) ? { '类型': '工具', '名字': s(st.name) } : null;
-    }).filter(Boolean);
+    const steps = [];
+    for (const st of (Array.isArray(f.steps) ? f.steps : [])) {
+      if (st.kind === 'wait') steps.push({ '类型': '等待', '秒': Math.min(120, Math.max(1, Number(st.seconds) || 3)) });
+      else if (st.kind === 'url') {
+        if (!s(st.url)) continue;
+        const u = httpUrl(s(st.url));
+        if (!u) return { error: '组合步骤里的网址必须以 http:// 或 https:// 开头。' };
+        steps.push({ '类型': '网址', '网址': u });
+      } else if (s(st.name)) steps.push({ '类型': '工具', '名字': s(st.name) });
+    }
     if (!steps.length) return { error: '组合里至少要有一个步骤。' };
     if (steps.some(st => st['名字'] === name)) return { error: '组合不能包含它自己。' };
     raw['步骤'] = steps;
@@ -388,13 +407,27 @@ function runShell(cmd, cwd, id) {
   return child;
 }
 
+function hideOnWindows(p) {
+  if (IS_WIN && p) execFile('attrib', ['+h', String(p)], { windowsHide: true }, () => {});
+}
+
+function safeHttpUrl(u) {
+  const clean = String(u || '').replace(/[\u0000-\u001f\u007f]+/g, '').trim();
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
+  } catch { return ''; }
+}
+
 function killTree(pid) {
   return new Promise(resolve => {
-    if (!pid) return resolve();
+    const n = Number(pid);
+    if (!Number.isInteger(n) || n <= 0) return resolve();
     if (IS_WIN) {
-      exec(`taskkill /pid ${pid} /T /F`, () => resolve());
+      execFile('taskkill', ['/pid', String(n), '/T', '/F'], { windowsHide: true }, () => resolve());
     } else {
-      try { process.kill(-pid, 'SIGTERM'); } catch { try { process.kill(pid, 'SIGTERM'); } catch {} }
+      try { process.kill(-n, 'SIGTERM'); } catch { try { process.kill(n, 'SIGTERM'); } catch {} }
       setTimeout(resolve, 300);
     }
   });
@@ -410,15 +443,17 @@ function portOf(url) {
 // 找出占用某个端口的进程（Windows 用 netstat，其他系统用 lsof）
 function pidsOnPort(port) {
   return new Promise(resolve => {
-    if (!port) return resolve([]);
-    const cmd = IS_WIN ? 'netstat -ano -p tcp' : `lsof -t -iTCP:${port} -sTCP:LISTEN`;
-    exec(cmd, { windowsHide: true }, (err, out) => {
+    const p = Number(port);
+    if (!Number.isInteger(p) || p < 1 || p > 65535) return resolve([]);
+    const file = IS_WIN ? 'netstat' : 'lsof';
+    const args = IS_WIN ? ['-ano', '-p', 'tcp'] : ['-t', `-iTCP:${p}`, '-sTCP:LISTEN'];
+    execFile(file, args, { windowsHide: true }, (err, out) => {
       if (err && !out) return resolve([]);
       const pids = new Set();
       if (IS_WIN) {
         for (const line of String(out).split(/\r?\n/)) {
           const cols = line.trim().split(/\s+/);
-          if (cols.length >= 5 && /LISTEN/i.test(cols[3]) && cols[1].endsWith(':' + port)) pids.add(Number(cols[4]));
+          if (cols.length >= 5 && /LISTEN/i.test(cols[3]) && cols[1].endsWith(':' + p)) pids.add(Number(cols[4]));
         }
       } else {
         for (const s of String(out).split(/\s+/)) if (/^\d+$/.test(s)) pids.add(Number(s));
@@ -433,9 +468,12 @@ function pidsOnPort(port) {
 function checkUrl(url, timeoutMs = 1500) {
   return new Promise(resolve => {
     if (!url) return resolve(false);
+    let u;
+    try { u = new URL(url); } catch { return resolve(false); }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return resolve(false);
     let req;
     try {
-      req = http.get(url, { timeout: timeoutMs }, res => {
+      req = (u.protocol === 'https:' ? https : http).get(u, { timeout: timeoutMs }, res => {
         res.resume();
         resolve(res.statusCode < 500);
       });
@@ -446,15 +484,37 @@ function checkUrl(url, timeoutMs = 1500) {
 }
 
 function openInSystem(target) {
-  const cmd = IS_WIN ? `start "" "${target}"`
-    : process.platform === 'darwin' ? `open "${target}"` : `xdg-open "${target}"`;
-  exec(cmd, { windowsHide: true }, () => {});
+  const s = String(target || '');
+  if (!s || /[\r\n\0]/.test(s)) return;
+  if (DESKTOP && typeof DESKTOP.openExternal === 'function' && typeof DESKTOP.openPath === 'function') {
+    if (/^(https?:|mailto:)/i.test(s)) DESKTOP.openExternal(s);
+    else DESKTOP.openPath(s);
+    return;
+  }
+  if (IS_WIN) {
+    // 通过环境变量传值，避免 cmd / PowerShell 参数解析造成命令注入或 & 截断
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:BBX_TARGET'], {
+      windowsHide: true,
+      env: { ...process.env, BBX_TARGET: s },
+    }, () => {});
+  } else {
+    execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [s], { windowsHide: true }, () => {});
+  }
 }
 
 function openFolder(dir) {
-  const cmd = IS_WIN ? `explorer "${dir}"`
-    : process.platform === 'darwin' ? `open "${dir}"` : `xdg-open "${dir}"`;
-  exec(cmd, { windowsHide: true }, () => {});
+  const s = String(dir || '');
+  if (!s || /[\r\n\0]/.test(s)) return;
+  const full = path.resolve(s);
+  if (DESKTOP && typeof DESKTOP.openPath === 'function') {
+    DESKTOP.openPath(full);
+    return;
+  }
+  if (IS_WIN) {
+    execFile('explorer.exe', [full], { windowsHide: true }, () => {});
+  } else {
+    execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [full], { windowsHide: true }, () => {});
+  }
 }
 
 // 把常见报错翻译成人话
@@ -567,7 +627,7 @@ async function stopTool(tool) {
     procs.delete(tool.id);
   }
   // 不是百宝匣开的，也按端口关掉（只针对本机的服务型工具）
-  if (tool.type === 'service' && /^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(tool.health) && await checkUrl(tool.health)) {
+  if (tool.type === 'service' && /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(tool.health) && await checkUrl(tool.health)) {
     for (const pid of await pidsOnPort(portOf(tool.health))) await killTree(pid);
   }
   lastError.delete(tool.id);
@@ -579,10 +639,12 @@ async function launch(tool, req) {
   switch (tool.type) {
     case 'combo': return launchCombo(tool, req);
     case 'service': return launchService(tool);
-    case 'link':
-      if (!tool.url) return { ok: false, message: '没有填写"网址"。' };
-      openInSystem(tool.url);
+    case 'link': {
+      const u = safeHttpUrl(tool.url);
+      if (!u) return { ok: false, message: '网址不对，只能打开 http:// 或 https:// 开头的网址。' };
+      openInSystem(u);
       return { ok: true, state: 'opened' };
+    }
     case 'folder':
       if (!tool.folder || !fs.existsSync(tool.folder)) return { ok: false, missing: true, message: `这台电脑上找不到文件夹：${tool.folder}` };
       openFolder(tool.folder);
@@ -644,7 +706,7 @@ let privatePrepared = false;
 function preparePrivate(d, fresh) {
   if (privatePrepared && !fresh) return;
   privatePrepared = true;
-  if (IS_WIN) exec(`attrib +h "${d.root}"`, { windowsHide: true }, () => {});
+  hideOnWindows(d.root);
   try {
     const s = readSettings();
     if (s['私密说明已放']) return;
@@ -821,7 +883,8 @@ const annotFile = (d, name) => path.join(annotDir(d), name + '.json');
 function readAnnots(d, name) {
   try {
     const j = JSON.parse(fs.readFileSync(annotFile(d, name), 'utf8'));
-    return { items: Array.isArray(j.items) ? j.items : [], rev: Number(j.rev) || 0, wrote: j.wrote || null, writeToFile: j.writeToFile !== false, exported: j.exported || null };
+    const items = Array.isArray(j.items) ? j.items.map(cleanAnnot).filter(Boolean).slice(0, 5000) : [];
+    return { items, rev: Number(j.rev) || 0, wrote: j.wrote || null, writeToFile: j.writeToFile !== false, exported: j.exported || null };
   } catch { return { items: [], rev: 0, wrote: null, writeToFile: true, exported: null }; }
 }
 function writeAnnots(d, name, a) {
@@ -864,6 +927,7 @@ function cleanAnnot(it) {
 }
 // 写进 PDF：同一个文件同时只写一次
 const annotLocks = new Map();
+const sha256Buf = b => crypto.createHash('sha256').update(b).digest('hex');
 function flushAnnots(d, name, { force = false } = {}) {
   const key = d.root + '|' + name;
   const prev = annotLocks.get(key) || Promise.resolve();
@@ -875,13 +939,26 @@ function flushAnnots(d, name, { force = false } = {}) {
     if (!force && a.wrote && a.wrote.rev === a.rev && !a.wrote.error) return { ok: true, wrote: false, upToDate: true };
     try {
       const buf = fs.readFileSync(file);
-      const r = pdfwrite.buildUpdate(buf, a.writeToFile ? a.items : []);
-      if (r.appendix.length) {
+      const canReplaceTail = !!(a.wrote && a.wrote.baseSize > 0 && a.wrote.baseSize <= buf.length
+        && a.wrote.size === buf.length && a.wrote.tailHash
+        && sha256Buf(buf.subarray(a.wrote.baseSize)) === a.wrote.tailHash);
+      const baseBuf = canReplaceTail ? buf.subarray(0, a.wrote.baseSize) : buf;
+      const r = pdfwrite.buildUpdate(baseBuf, a.writeToFile ? a.items : []);
+      const tailHash = r.appendix.length ? sha256Buf(r.appendix) : null;
+      if (canReplaceTail) {
+        const tmp = file + '.bbtmp';
+        fs.writeFileSync(tmp, r.appendix.length ? Buffer.concat([baseBuf, r.appendix]) : baseBuf);
+        releaseHandles(file);
+        if (fs.statSync(file).size !== buf.length) { unlinkQuiet(tmp); throw new Error('文件刚刚被改过，等会儿再写'); }
+        fs.renameSync(tmp, file);
+      } else if (r.appendix.length) {
         releaseHandles(file);
         if (fs.statSync(file).size !== buf.length) throw new Error('文件刚刚被改过，等会儿再写');
         fs.appendFileSync(file, r.appendix);
       }
-      a.wrote = { rev: a.rev, at: Date.now(), size: buf.length + r.appendix.length };
+      a.wrote = r.appendix.length
+        ? { rev: a.rev, at: Date.now(), baseSize: baseBuf.length, size: baseBuf.length + r.appendix.length, tailHash }
+        : { rev: a.rev, at: Date.now(), size: baseBuf.length };
       writeAnnots(d, name, a);
       ourIdsCache.delete(file);
       return { ok: true, wrote: r.appendix.length > 0, count: r.written };
@@ -926,14 +1003,24 @@ function allAnnots(d) {
 }
 
 function search(q, d) {
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return { notes: [], files: { byName: [], byContent: [] } };
+  const rawTokens = String(q || '').trim().split(/\s+/).filter(Boolean);
+  const tagFilters = [];
+  const words = [];
+  for (const tok of rawTokens) {
+    const tm = /^(?:tag|标签)[:：](.+)$/i.exec(tok);
+    if (tm && tm[1].trim()) tagFilters.push(tm[1].trim().toLowerCase());
+    else words.push(tok.toLowerCase());
+  }
+  const tagOnly = tagFilters.length > 0 && words.length === 0;
+  if (!words.length && !tagFilters.length) return { notes: [], files: { byName: [], byContent: [] }, annots: [], pocket: [] };
   const notes = [];
   for (const n of listNotes(d)) {
     const title = n.title.toLowerCase();
-    const tags = n.tags.join(' ').toLowerCase();
+    const tagsLow = n.tags.map(t => t.toLowerCase());
+    const tags = tagsLow.join(' ');
     const body = n.text.toLowerCase();
-    let score = 0;
+    if (tagFilters.length && !tagFilters.every(tf => tagsLow.some(t => t.includes(tf)))) continue;
+    let score = tagFilters.length * 5;
     let ok = true;
     for (const w of words) {
       const s = (title.includes(w) ? 10 : 0) + (tags.includes(w) ? 5 : 0) + (body.includes(w) ? 1 : 0);
@@ -945,9 +1032,10 @@ function search(q, d) {
     const plain = n.text.split(/\r?\n/)
       .filter(l => !/^#\s+/.test(l) && !/^(标签|tags)\s*[:：]/i.test(l))
       .join(' ').replace(/[#`*>|]+/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
-    notes.push({ id: n.id, title: n.title, tags: n.tags, snippet: makeSnippet(plain, words[0]), score });
+    notes.push({ id: n.id, title: n.title, tags: n.tags, snippet: makeSnippet(plain, words[0] || tagFilters[0]), score });
   }
   notes.sort((a, b) => b.score - a.score);
+  if (tagOnly) return { notes, files: { byName: [], byContent: [], pending: 0 }, annots: [], pocket: [] };
 
   const all = listFiles(d);
   const byName = all.filter(f => words.every(w => f.name.toLowerCase().includes(w)));
@@ -977,7 +1065,10 @@ function search(q, d) {
     annots.push({ file: a.file, page: a.page, id: a.id, color: a.color, note: a.note || '', text: (a.text || '').slice(0, 200), updated: a.updated });
   }
   annots.sort((x, y) => y.updated - x.updated);
-  return { notes, files: { byName, byContent, pending }, annots: annots.slice(0, 30) };
+  const pocket = d.space === 'main'
+    ? box.list('pocket').filter(it => words.every(w => String(it.name || '').toLowerCase().includes(w))).slice(0, 30)
+    : [];
+  return { notes, files: { byName, byContent, pending }, annots: annots.slice(0, 30), pocket };
 }
 
 // ---- 活页：记忆区最上面那一叠带标签的活页，用来整理说明和资料
@@ -1297,7 +1388,7 @@ function runBackup() {
     if (fs.existsSync(PRIVATE_DIR)) {
       const pd = path.join(dest, '私密区');
       copyNewer(PRIVATE_DIR, pd, stats);
-      if (IS_WIN) exec(`attrib +h "${pd}"`, { windowsHide: true }, () => {});
+      hideOnWindows(pd);
     }
     if (fs.existsSync(ICON_DIR)) copyNewer(ICON_DIR, path.join(dest, '图标'), stats);
     if (fs.existsSync(SKIN_USER)) copyNewer(SKIN_USER, path.join(dest, '皮肤'), stats);
@@ -1533,7 +1624,10 @@ async function launchCombo(tool, req) {
         await new Promise(r => setTimeout(r, Math.min(120, Math.max(0, Number(s['秒']) || 0)) * 1000));
       } else if (s['类型'] === '网址') {
         if (!s['网址']) continue;
-        openInSystem(/^[a-z]+:\/\//i.test(s['网址']) ? s['网址'] : 'http://' + s['网址']);
+        const rawUrl = /^[a-z][a-z0-9+.-]*:/i.test(String(s['网址']).trim()) ? String(s['网址']).trim() : 'http://' + String(s['网址']).trim();
+        const u = safeHttpUrl(rawUrl);
+        if (!u) return { ok: false, message: `${label}的网址必须以 http:// 或 https:// 开头。` };
+        openInSystem(u);
       } else {
         const t = all.find(x => x.name === s['名字']);
         if (!t || !canSee(req, t)) return { ok: false, message: `${label}要打开的"${s['名字']}"找不到了，可能被改名或拿掉了。` };
@@ -1870,25 +1964,29 @@ function ensurePage(d, name) {
   }
   return { page: pg, created };
 }
+function createNoteInSpace(d, title, text, pageName) {
+  const t = cleanName(title) || '新的说明';
+  const name = uniqueName(d.root, t + '.md');
+  const id = name.replace(/\.md$/i, '');
+  let body = String(text);
+  body = /^# .*$/m.test(body) ? body.replace(/^# .*$/m, `# ${id}`) : `# ${id}\n\n${body}`;
+  fs.writeFileSync(path.join(d.root, name), body, 'utf8');
+  let page = '';
+  if (pageName) { const r = ensurePage(d, pageName); binderPut(d, 'note', id, r.page.id); page = r.page.name; }
+  if (d.root === MEMORY_DIR) recordAction('新建');
+  return { ok: true, id, page };
+}
+function putInPageInSpace(d, pageName, items) {
+  const r = ensurePage(d, pageName);
+  for (const it of items) binderPut(d, it.kind, it.id, r.page.id);
+  return { ok: true, created: r.created };
+}
 const butler = butlerLib.createButler({
   aiChat, listNotes, listFiles, readIndex, retrieve, binderView, statsReport, readTools,
-  createNote(d, title, text, pageName) {
-    const t = cleanName(title) || '新的说明';
-    const name = uniqueName(d.root, t + '.md');
-    const id = name.replace(/\.md$/i, '');
-    let body = String(text);
-    body = /^# .*$/m.test(body) ? body.replace(/^# .*$/m, `# ${id}`) : `# ${id}\n\n${body}`;
-    fs.writeFileSync(path.join(d.root, name), body, 'utf8');
-    let page = '';
-    if (pageName) { const r = ensurePage(d, pageName); binderPut(d, 'note', id, r.page.id); page = r.page.name; }
-    if (d.root === MEMORY_DIR) recordAction('新建');
-    return { ok: true, id, page };
-  },
-  putInPage(d, pageName, items) {
-    const r = ensurePage(d, pageName);
-    for (const it of items) binderPut(d, it.kind, it.id, r.page.id);
-    return { ok: true, created: r.created };
-  },
+  createNote: createNoteInSpace,
+  putInPage: putInPageInSpace,
+  listPocket: sp => (sp === 'main' ? box.list('pocket') : []),
+  allAnnots,
 });
 // 管家的人格：白天（普通区）存在设置里；夜里（私密区）存在私密区文件夹里，普通区看不到
 function butlerFile() { return path.join(PRIVATE_DIR, '.管家.json'); }
@@ -1965,13 +2063,28 @@ async function saveClip(body, d) {
     }
     title = title + '（摘录）';
   }
-  const text = `# ${title}\n标签: 剪藏${body.site ? ', ' + String(body.site).replace(/[,，]/g, ' ') : ''}\n\n> 来源：${pageUrl} ，${date} 剪藏\n\n${md.trim()}\n`;
+  const extraTags = [];
+  const rawTags = Array.isArray(body.tags) ? body.tags : String(body.tags || '').split(/[,，、]+/);
+  for (const t of rawTags) {
+    const clean = String(t || '').replace(/[,，、\r\n]+/g, ' ').trim().slice(0, 20);
+    if (clean && !extraTags.includes(clean) && clean !== '剪藏') extraTags.push(clean);
+  }
+  const siteTag = body.site ? String(body.site).replace(/[,，、\r\n]+/g, ' ').trim() : '';
+  const allTags = ['剪藏', ...(siteTag && !extraTags.includes(siteTag) ? [siteTag] : []), ...extraTags];
+  const text = `# ${title}\n标签: ${allTags.join(', ')}\n\n> 来源：${pageUrl} ，${date} 剪藏\n\n${md.trim()}\n`;
   const file = uniqueName(d.root, title + '.md');
   fs.writeFileSync(path.join(d.root, file), text, 'utf8');
-  // 有一张叫"剪藏"的活页，就自动放进去
-  const clipPage = pageByName(d, '剪藏');
-  if (clipPage) binderPut(d, 'note', file.replace(/\.md$/i, ''), clipPage.id);
-  return { ok: true, id: file.replace(/\.md$/i, ''), images: saved, imagesTotal: urls.length };
+  const noteId = file.replace(/\.md$/i, '');
+  // 插件指定了活页就放进指定活页；否则有叫"剪藏"的活页就自动放进去
+  let targetPage = null;
+  if (body.page) {
+    const bv = readBinder(d);
+    const reqPage = String(body.page).trim();
+    targetPage = bv.pages.find(pg => !pg.archived && (pg.id === reqPage || pg.name === reqPage)) || null;
+  }
+  if (!targetPage) targetPage = pageByName(d, '剪藏');
+  if (targetPage) binderPut(d, 'note', noteId, targetPage.id);
+  return { ok: true, id: noteId, page: targetPage ? targetPage.name : '', images: saved, imagesTotal: urls.length };
 }
 
 // ---- 电子书书签、划线、笔记
@@ -2002,8 +2115,8 @@ const MIME = {
   '.mp4': 'video/mp4', '.ico': 'image/x-icon',
 };
 
-function send(res, code, body, type = 'application/json; charset=utf-8') {
-  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+function send(res, code, body, type = 'application/json; charset=utf-8', extraHeaders = {}) {
+  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...extraHeaders });
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
 
@@ -2059,6 +2172,31 @@ function readBody(req, limit = 200 * 1024 * 1024) {
   });
 }
 
+function streamBodyToFile(req, filePath, limit = 2 * 1024 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0, settled = false;
+    const out = fs.createWriteStream(filePath);
+    const fail = err => {
+      if (settled) return;
+      settled = true;
+      out.destroy();
+      unlinkQuiet(filePath);
+      reject(err);
+    };
+    req.on('data', c => {
+      size += c.length;
+      if (size > limit) { req.destroy(); fail(new Error('文件太大了')); return; }
+      if (!out.write(c)) req.pause();
+    });
+    out.on('drain', () => req.resume());
+    req.on('end', () => { if (!settled) out.end(); });
+    req.on('error', fail);
+    req.on('aborted', () => fail(new Error('上传中断了')));
+    out.on('error', fail);
+    out.on('finish', () => { if (!settled) { settled = true; resolve(size); } });
+  });
+}
+
 async function readJson(req) {
   const b = await readBody(req, 5 * 1024 * 1024);
   return b.length ? JSON.parse(b.toString('utf8')) : {};
@@ -2093,11 +2231,37 @@ const unlinkQuiet = abs => { try { fs.unlinkSync(abs); } catch {} };
 const box = createBox({
   stateDir: BOX_DIR,
   proxy: () => proxySetting(),
-  getConf() { try { return JSON.parse(fs.readFileSync(BOX_CONF, 'utf8')); } catch { return null; } },
+  getConf() {
+    try {
+      const c = JSON.parse(fs.readFileSync(BOX_CONF, 'utf8'));
+      if (!c) return null;
+      const out = { ...c };
+      for (const f of ['token', 'key']) {
+        if (typeof out[f] === 'string' && out[f].startsWith('dpapi:')) {
+          if (DESKTOP && typeof DESKTOP.decryptSecret === 'function') {
+            const dec = DESKTOP.decryptSecret(out[f]);
+            if (dec === null) return null;
+            out[f] = dec;
+          } else {
+            return null;
+          }
+        }
+      }
+      return out;
+    } catch { return null; }
+  },
   setConf(c) {
     if (!c) { try { fs.unlinkSync(BOX_CONF); } catch {} return; }
+    const out = { ...c };
+    if (DESKTOP && typeof DESKTOP.encryptSecret === 'function') {
+      for (const f of ['token', 'key']) {
+        if (typeof out[f] === 'string' && out[f] && !out[f].startsWith('dpapi:')) {
+          out[f] = DESKTOP.encryptSecret(out[f]);
+        }
+      }
+    }
     fs.mkdirSync(BOX_DIR, { recursive: true });
-    fs.writeFileSync(BOX_CONF + '.tmp', JSON.stringify(c, null, 2));
+    fs.writeFileSync(BOX_CONF + '.tmp', JSON.stringify(out, null, 2), { mode: 0o600 });
     fs.renameSync(BOX_CONF + '.tmp', BOX_CONF);
   },
   hidden: k => /^(private|pskins)\//.test(k),
@@ -2255,7 +2419,7 @@ async function live2dCore() {
     catch (e) { throw new Error('Live2D 运行库没下载下来：' + net.netError(e, proxySetting())); }
     if (r.status !== 200 || r.body.length < 50000 || !/Live2DCubismCore/.test(r.body.subarray(0, 4000).toString('utf8'))) throw new Error(`Live2D 运行库没下载下来（${r.status}）`);
     fs.mkdirSync(L2D_DIR, { recursive: true });
-    if (IS_WIN) exec(`attrib +h "${L2D_DIR}"`, { windowsHide: true }, () => {});
+    hideOnWindows(L2D_DIR);
     fs.writeFileSync(f + '.tmp', r.body);
     fs.renameSync(f + '.tmp', f);
   })().finally(() => { l2dFetching = null; });
@@ -2361,7 +2525,7 @@ async function useKit(tool) {
   openInSystem(file);
   return { ok: true, message: '安装程序已经打开了。装好以后，点"它在这台电脑的别的位置"告诉百宝匣装到了哪里。（学校、网吧的电脑可能不让装软件，那就只能用绿色版的 zip 了。）' };
 }
-if (IS_WIN) exec(`attrib +h "${BOX_DIR}"`, { windowsHide: true }, () => {});
+hideOnWindows(BOX_DIR);
 
 function pocketFile(name) {
   const n = String(name || '');
@@ -2384,7 +2548,7 @@ const ACCESS_KEY = (() => {
   try {
     fs.mkdirSync(path.dirname(ACCESS_KEY_FILE), { recursive: true });
     fs.writeFileSync(ACCESS_KEY_FILE, k, { mode: 0o600 });
-    if (IS_WIN && !TEMP_MODE) exec(`attrib +h "${path.dirname(ACCESS_KEY_FILE)}"`, { windowsHide: true }, () => {});
+    if (!TEMP_MODE) hideOnWindows(path.dirname(ACCESS_KEY_FILE));
   } catch {}
   return k;
 })();
@@ -2411,7 +2575,8 @@ const server = http.createServer(async (req, res) => {
     if (!['127.0.0.1', 'localhost'].includes(host)) return send(res, 403, { error: 'forbidden' });
 
     const url = new URL(req.url, `http://${HOST}`);
-    const p = decodeURIComponent(url.pathname);
+    let p;
+    try { p = decodeURIComponent(url.pathname); } catch { return send(res, 400, { error: '地址格式不对' }); }
 
     // 网页版：启动时用 ?k=钥匙 打开浏览器，这里换成 cookie，再跳回干净的地址
     if (req.method === 'GET' && url.searchParams.has('k')) {
@@ -2455,9 +2620,6 @@ const server = http.createServer(async (req, res) => {
         sections: readLayout(space).sections,
         private: { hasPassword: hasPassword(), unlocked: hasPassword() && isUnlocked(req) },
       });
-    }
-    if (p === '/api/version' && req.method === 'GET') {
-      return send(res, 200, { version: VERSION });
     }
     if (p === '/api/status' && req.method === 'GET') {
       const st = await statusAll();
@@ -2529,18 +2691,27 @@ const server = http.createServer(async (req, res) => {
       if (act === 'carry' && req.method === 'GET') return send(res, 200, carryInfo(tool));
       if (act === 'carry' && req.method === 'POST') {
         const body = await readJson(req);
-        let u = String(body.download || '').trim();
-        if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
+        const rawDl = String(body.download || '').replace(/[\u0000-\u001f\u007f]+/g, '').trim();
+        let u = '';
+        if (rawDl) {
+          u = safeHttpUrl(/^[a-z][a-z0-9+.-]*:/i.test(rawDl) ? rawDl : 'https://' + rawDl);
+          if (!u) return send(res, 200, { ok: false, message: '下载网址必须以 http:// 或 https:// 开头。' });
+        }
         setCarry(tool, { '下载': u });
         return send(res, 200, { ok: true, ...carryInfo(findTool(tool.id)) });
       }
       if (act === 'kit' && req.method === 'POST') {
         const name = cleanName(url.searchParams.get('name') || '') || '安装包';
-        const buf = await readBody(req, 2 * 1024 * 1024 * 1024);
         const dir = kitDirOf(tool.name);
         fs.mkdirSync(dir, { recursive: true });
-        for (const n of fs.readdirSync(dir)) if (n !== name) unlinkQuiet(path.join(dir, n));
-        fs.writeFileSync(path.join(dir, name), buf);
+        const tmp = path.join(dir, '.upload-' + Date.now() + '-' + crypto.randomBytes(4).toString('hex') + '.tmp');
+        try {
+          await streamBodyToFile(req, tmp, 2 * 1024 * 1024 * 1024);
+        } catch (e) {
+          return send(res, 200, { ok: false, message: e.message === '文件太大了' ? '安装包超过了 2GB。' : '上传失败：' + e.message });
+        }
+        for (const n of fs.readdirSync(dir)) if (n !== name && n !== path.basename(tmp)) unlinkQuiet(path.join(dir, n));
+        fs.renameSync(tmp, path.join(dir, name));
         setCarry(tool, { '安装包': name });
         box.kick(1500);
         return send(res, 200, { ok: true, ...carryInfo(findTool(tool.id)) });
@@ -2737,6 +2908,38 @@ const server = http.createServer(async (req, res) => {
         cloud: (pre => box.cloudOnly(pre).filter(x => !x.key.slice(pre.length).includes('/')).map(x => ({ key: x.key, name: x.key.slice(pre.length), size: x.size, by: x.by, pulling: x.pulling })))(space === 'main' ? MEM_FILES_KEY : 'private/资料/'),
       });
     }
+    if (p === '/api/todos' && req.method === 'GET') {
+      const d = spaceDirs(space);
+      const bv = binderView(d);
+      const pageMap = new Map(bv.pages.map(pg => [pg.id, pg.name]));
+      const items = [];
+      for (const n of listNotes(d)) {
+        const pid = bv.items['note:' + n.id] || '';
+        const pgName = pid ? (pageMap.get(pid) || '') : '';
+        for (const t of mdLib.extractTasks(n.text)) {
+          if (t.done) continue;
+          items.push({ id: n.id, title: n.title, idx: t.idx, text: t.text, page: pgName, updated: n.updated });
+          if (items.length >= 300) break;
+        }
+        if (items.length >= 300) break;
+      }
+      return send(res, 200, { items });
+    }
+    if ((m = /^\/api\/notes\/([^/]+)\/task$/.exec(p)) && req.method === 'POST') {
+      const d = spaceDirs(space);
+      const id = cleanName(m[1]);
+      const file = id && safeJoin(d.root, id + '.md');
+      if (!file || !fs.existsSync(file)) return send(res, 404, { ok: false, error: '找不到这篇' });
+      const body = await readJson(req);
+      const idx = Number(body.idx);
+      if (!Number.isInteger(idx) || idx < 0) return send(res, 400, { ok: false, message: '待办编号不对。' });
+      const text = fs.readFileSync(file, 'utf8');
+      const r = mdLib.toggleTask(text, idx);
+      if (!r.ok) return send(res, 200, { ok: false, message: '找不到这条待办，刷新一下试试。' });
+      fs.writeFileSync(file, r.text, 'utf8');
+      if (space === 'main') recordAction('修改');
+      return send(res, 200, { ok: true, done: r.done, text: r.text, updated: fs.statSync(file).mtimeMs });
+    }
     if ((m = /^\/api\/notes\/(.+)$/.exec(p))) {
       const d = spaceDirs(space);
       const id = cleanName(m[1]);
@@ -2746,7 +2949,18 @@ const server = http.createServer(async (req, res) => {
         if (!fs.existsSync(file)) return send(res, 404, { error: '找不到这篇' });
         if (url.searchParams.get('view') === '1' && space === 'main') record('说明', id);
         const text = fs.readFileSync(file, 'utf8');
-        return send(res, 200, { id, text, ...parseNote(id, text), updated: fs.statSync(file).mtimeMs });
+        const parsed = parseNote(id, text);
+        const needles = new Set([id.toLowerCase(), parsed.title.toLowerCase()].filter(Boolean));
+        const backlinks = [];
+        for (const other of listNotes(d)) {
+          if (other.id === id) continue;
+          const links = [...other.text.matchAll(/\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]/g)].map(x => x[1].trim().toLowerCase());
+          if (links.some(l => needles.has(l))) {
+            backlinks.push({ id: other.id, title: other.title });
+            if (backlinks.length >= 50) break;
+          }
+        }
+        return send(res, 200, { id, text, ...parsed, updated: fs.statSync(file).mtimeMs, backlinks });
       }
       if (req.method === 'PUT') {
         const body = await readJson(req);
@@ -2772,7 +2986,9 @@ const server = http.createServer(async (req, res) => {
       const title = cleanName(body.title || '') || '新的说明';
       const name = uniqueName(d.root, title + '.md');
       const id = name.replace(/\.md$/i, '');
-      const text = body.text ? String(body.text).replace(/^# .*$/m, `# ${id}`) : `# ${id}\n标签: \n\n## 速查\n- \n\n## 详细\n\n`;
+      const text = body.text ? String(body.text).replace(/^# .*$/m, `# ${id}`)
+        : body.tpl === 'blank' ? `# ${id}\n标签: \n\n`
+        : `# ${id}\n标签: \n\n## 速查\n- \n\n## 详细\n\n`;
       fs.writeFileSync(path.join(d.root, name), text, 'utf8');
       if (body.page) binderPut(d, 'note', id, String(body.page));
       if (space === 'main') recordAction('新建');
@@ -3283,9 +3499,6 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ---- 0.7 新功能
-    if (p === '/api/ping') {
-      return send(res, 200, { ok: true, app: '百宝匣', version: VERSION });
-    }
     if (p === '/api/github/fetch' && req.method === 'POST') {
       const body = await readJson(req);
       return send(res, 200, await githubFetch(body.url, body.dest));
@@ -3362,6 +3575,30 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req);
       writeButler(space, { persona: body.persona, allowPrivate: space === 'private' ? body.allowPrivate : undefined });
       return send(res, 200, { ok: true, ...readButler(space) });
+    }
+    if (p === '/api/butler/action' && req.method === 'POST') {
+      const body = await readJson(req);
+      const d = spaceDirs(space);
+      if (body.type === 'create_note' && body.title && body.text) {
+        return send(res, 200, createNoteInSpace(d, String(body.title).slice(0, 120), String(body.text).slice(0, 50000), body.page ? String(body.page).slice(0, 60) : ''));
+      }
+      if (body.type === 'put_in_page' && body.page && Array.isArray(body.items)) {
+        const items = body.items
+          .filter(it => it && (it.kind === 'note' || it.kind === 'file') && typeof it.id === 'string' && it.id.trim())
+          .map(it => ({ kind: it.kind, id: it.id.trim() }))
+          .filter(it => {
+            if (it.kind === 'note') {
+              const f = safeJoin(d.root, it.id + '.md');
+              return f && path.dirname(f) === d.root;
+            }
+            const f = safeJoin(d.files, it.id);
+            return f && path.dirname(f) === d.files;
+          })
+          .slice(0, 60);
+        if (!items.length) return send(res, 200, { ok: false, message: '没有有效的条目。' });
+        return send(res, 200, putInPageInSpace(d, String(body.page).slice(0, 60), items));
+      }
+      return send(res, 200, { ok: false, message: '不支持的操作。' });
     }
     if (p === '/api/clip' && req.method === 'POST') {
       const body = await readJson(req);
@@ -3649,7 +3886,10 @@ const server = http.createServer(async (req, res) => {
           .replace('<body>', `<body data-skin="${id.replace(/[^\w\u4e00-\u9fa5-]/g, '')}">`);
       }
       if (off) html = html.replace('<body', '<body data-skin-off="1"');
-      return send(res, 200, html, 'text/html; charset=utf-8');
+      // pixi.min.js 使用 new Function 编译 uniform 同步函数，Live2D Core 使用 WebAssembly；script-src 不放开 unsafe-inline
+      return send(res, 200, html, 'text/html; charset=utf-8', {
+        'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      });
     }
     if (req.method === 'GET') {
       const f = safeJoin(PUBLIC_DIR, p === '/' ? 'index.html' : p.slice(1));

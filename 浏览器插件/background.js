@@ -1,5 +1,10 @@
 // 百宝匣剪藏：右键菜单 + 发送给百宝匣
-const BAIBAO = 'http://127.0.0.1:3456';
+const DEFAULT_PORT = 3456;
+const getPort = () => new Promise(r => chrome.storage.local.get({ port: DEFAULT_PORT }, v => {
+  const n = Number(v.port);
+  r(Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : DEFAULT_PORT);
+}));
+const baseUrl = async () => `http://127.0.0.1:${await getPort()}`;
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({ id: 'bb-page', title: '把这一页存进百宝匣', contexts: ['page'] });
@@ -25,17 +30,28 @@ async function hmacHex(key, text) {
 
 // 返回 { ok: 连上了, version, genuine: 配对码对得上 }
 async function check(key) {
+  const base = await baseUrl();
   const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
-  const j = await (await fetch(BAIBAO + '/api/ping?nonce=' + nonce)).json();
+  const j = await (await fetch(base + '/api/ping?nonce=' + nonce)).json();
   const genuine = !!key && typeof j.proof === 'string' && j.proof === await hmacHex(key, 'baibao-proof:' + nonce);
   return { ok: true, version: j.version, genuine };
+}
+
+async function fetchPages() {
+  const key = await getKey();
+  if (!key) return { ok: false, pages: [] };
+  const base = await baseUrl();
+  const r = await fetch(base + '/api/pages', { headers: { 'X-Baibao-Key': key } });
+  const j = await r.json();
+  return { ok: true, pages: Array.isArray(j.pages) ? j.pages.filter(p => !p.archived) : [] };
 }
 
 async function send(data) {
   const key = await getKey();
   if (!key) return { ok: false, message: '还没配对：点浏览器右上角的插件图标，粘贴百宝匣设置里的配对码。' };
   if (!(await check(key)).genuine) return { ok: false, message: '配对码对不上，或者连上的不是你自己的百宝匣，没有发送。' };
-  const r = await fetch(BAIBAO + '/api/clip', {
+  const base = await baseUrl();
+  const r = await fetch(base + '/api/clip', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Baibao': '1', 'X-Baibao-Key': key },
     body: JSON.stringify(data),
@@ -43,11 +59,13 @@ async function send(data) {
   return r.json();
 }
 
-async function clip(tabId, selectionOnly) {
+async function clip(tabId, selectionOnly, extra = {}) {
   try {
     const data = await extract(tabId, selectionOnly);
     if (!data || !data.markdown) return { ok: false, message: '这个页面没找到正文。' };
     if (selectionOnly) data.mode = 'excerpt';
+    if (extra && extra.page) data.page = String(extra.page);
+    if (extra && extra.tags) data.tags = String(extra.tags);
     return await send(data);
   } catch (e) {
     const m = String(e && e.message || e);
@@ -57,15 +75,39 @@ async function clip(tabId, selectionOnly) {
   }
 }
 
-function badge(tabId, ok) {
+function badge(tabId, ok, msg) {
   chrome.action.setBadgeBackgroundColor({ color: ok ? '#2f4a43' : '#c4503a' });
   chrome.action.setBadgeText({ tabId, text: ok ? '✓' : '!' });
-  setTimeout(() => chrome.action.setBadgeText({ tabId, text: '' }), 4000);
+  chrome.action.setTitle({ tabId, title: ok ? '已存进百宝匣' : (msg || '剪藏失败') });
+  setTimeout(() => {
+    chrome.action.setBadgeText({ tabId, text: '' });
+    chrome.action.setTitle({ tabId, title: '百宝匣剪藏' });
+  }, 6000);
+}
+
+async function pageToast(tabId, text) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: msg => {
+        const old = document.getElementById('__bbx-clip-toast');
+        if (old) old.remove();
+        const el = document.createElement('div');
+        el.id = '__bbx-clip-toast';
+        el.textContent = msg;
+        el.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;max-width:340px;padding:10px 14px;border-radius:8px;background:#c4503a;color:#fff;font:14px/1.5 sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.25);';
+        document.documentElement.appendChild(el);
+        setTimeout(() => el.remove(), 3500);
+      },
+      args: [String(text || '剪藏失败')],
+    });
+  } catch {}
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const r = await clip(tab.id, info.menuItemId === 'bb-sel');
-  badge(tab.id, r.ok);
+  badge(tab.id, r.ok, r.message);
+  if (!r.ok) pageToast(tab.id, r.message || '没存进百宝匣');
 });
 
 // 网页上选中文字后点小图标：内容已经在网页里整理好了，这里只负责发给百宝匣
@@ -83,11 +125,15 @@ async function sendData(data) {
 // 弹出窗口发来的请求
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg && msg.type === 'clip') {
-    clip(msg.tabId, !!msg.selectionOnly).then(r => { badge(msg.tabId, r.ok); reply(r); });
+    clip(msg.tabId, !!msg.selectionOnly, { page: msg.page, tags: msg.tags }).then(r => { badge(msg.tabId, r.ok, r.message); reply(r); });
     return true;
   }
   if (msg && msg.type === 'clipData') {
-    sendData(msg.data).then(r => { if (sender.tab) badge(sender.tab.id, r.ok); reply(r); });
+    sendData(msg.data).then(r => { if (sender.tab) badge(sender.tab.id, r.ok, r.message); reply(r); });
+    return true;
+  }
+  if (msg && msg.type === 'pages') {
+    fetchPages().then(reply).catch(() => reply({ ok: false, pages: [] }));
     return true;
   }
   if (msg && msg.type === 'ping') {

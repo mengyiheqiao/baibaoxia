@@ -30,6 +30,7 @@
     <div id="tools-error" class="banner" hidden></div>
     <div class="tool-bar">
       <button id="new-section" class="btn">＋ 新建栏目</button>
+      <button id="running-pill" class="btn ghost running-pill" type="button" hidden></button>
       <span id="checkup-note" class="checkup-note" hidden></span>
       <span class="spacer"></span>
       <button id="open-checkup" class="btn ghost">体检</button>
@@ -42,9 +43,10 @@
   <section id="view-memory" class="view" hidden>
     <aside class="shelf">
       <div class="shelf-actions">
-        <button id="new-note" class="btn primary">新建说明</button>
-        <button id="open-mem-folder" class="btn ghost">打开文件夹</button>
-        <button id="open-mem-stats" class="btn ghost main-only">统计</button>
+        <button id="new-note" class="btn primary" type="button">新建说明</button>
+        <button id="open-todos" class="btn ghost" type="button">待办</button>
+        <button id="open-mem-folder" class="btn ghost" type="button">打开文件夹</button>
+        <button id="open-mem-stats" class="btn ghost main-only" type="button">统计</button>
       </div>
       <div id="binder" class="binder"></div>
       <div id="loose-h" class="loose-h" hidden><span>还没放进活页的</span><small>拖到上面的标签上就放进去</small></div>
@@ -58,7 +60,7 @@
     </aside>
     <article id="reader" class="reader">
       <div class="empty">
-        <p>左边选一篇说明来看，或者新建一篇。</p>
+        <p>左边选一篇说明来看，或者 <button class="link-btn" type="button" data-act="new-note">新建一篇说明</button>。</p>
       </div>
     </article>
   </section>
